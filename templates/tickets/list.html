@@ -1,0 +1,7 @@
+{% extends "base.html" %}{% block content %}
+<h1>{% if admin_overview %}Administrator overview{% elif user.is_staff %}All tickets{% else %}My tickets{% endif %}</h1>
+{% if not admin_overview %}<form method="get"><label for="q">Search titles</label><input id="q" name="q" value="{{ query }}" maxlength="150"><p><button>Search</button></p></form>{% endif %}
+<table><thead><tr><th>ID</th><th>Title</th><th>Owner</th><th>Status</th>{% if admin_overview %}<th>Change status</th>{% endif %}</tr></thead><tbody>
+{% for ticket in tickets %}<tr><td>{{ ticket.pk }}</td><td><a href="{% url 'ticket_detail' ticket.pk %}">{{ ticket.title }}</a></td><td>{{ ticket.owner.username }}</td><td>{{ ticket.get_status_display }}</td>
+{% if admin_overview %}<td><form method="post" action="{% url 'status_change' ticket.pk %}">{% csrf_token %}<select name="status" aria-label="Status for ticket {{ ticket.pk }}">{% for value,label in ticket.Status.choices %}<option value="{{ value }}" {% if value == ticket.status %}selected{% endif %}>{{ label }}</option>{% endfor %}</select> <button>Save</button></form></td>{% endif %}</tr>
+{% empty %}<tr><td colspan="5">No tickets found.</td></tr>{% endfor %}</tbody></table>{% endblock %}

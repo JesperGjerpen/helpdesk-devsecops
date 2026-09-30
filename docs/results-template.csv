@@ -1,0 +1,1 @@
+run_id,variant_id,configuration,commit_sha,baseline_sha,repetition,tool,tool_version,rules_or_db_version,image_digest,ground_truth_present,detected,matched_finding_ids,false_positive_count,tool_exit_code,scan_completed,gate_policy,gate_decision,test_deployment_started,release_promoted,stage_seconds,pipeline_seconds,cache_policy,notes
