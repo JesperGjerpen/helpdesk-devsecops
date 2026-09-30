@@ -1,69 +1,88 @@
-# Helpdesk DevSecOps starter — step 1
+# Helpdesk DevSecOps Lab
 
-A small Django application for the Cyber 3 DevSecOps project. Open this folder in VS Code. You do not need to recreate the project or paste code from the chat: the source is included.
+Containerized Django helpdesk application for the Cyber 3 project, **Design and Experimental Evaluation of a DevSecOps Platform for Secure Software Delivery**.
 
-**What is complete:** login/logout, private tickets, comments, administrator status controls, safe title search, database migrations, demo-data creation, 22 baseline tests, Docker configuration and an initial GitHub Actions test/build workflow.
+The application provides a baseline for evaluating security controls. Controlled vulnerability variants will be developed in separate commits or branches after the baseline has been recorded.
 
-**What comes later:** security scanners, scanner-based security gates, the 12–16 vulnerability variants, controlled comparison runs, and research analysis. This is a local lab baseline candidate, not a publicly hardened service. Freeze your baseline only after you also validate Docker and CI locally.
+## Project status
 
-## 1. Where each component belongs
+| Component | Status |
+| --- | --- |
+| Login/logout, tickets, comments and administrator controls | Implemented |
+| Docker deployment and persistent SQLite database | Running locally |
+| Cross-user ticket access | Manually verified: Bob receives 404 for Alice's ticket |
+| Automated application tests | 22 tests passed locally on 30 September 2026 |
+| Git baseline commit/tag | To be confirmed in the local repository |
+| GitHub Actions workflow | Included; remote execution pending |
+| Security scanners and scanner-based security gate | Planned |
+| Controlled vulnerability dataset and evaluation | Planned |
 
-| Component | Where it runs or is stored | Purpose |
+## Architecture
+
+| Component | Environment |
+| --- | --- |
+| Source editing | VS Code on Windows |
+| Application | Django with server-rendered HTML, in Docker Desktop |
+| Database | SQLite in the `helpdesk-data` Docker volume |
+| Version control | Git; private GitHub repository |
+| CI | GitHub Actions: tests, image build and temporary deployment |
+| Manual security testing | Browser/Caido; Kali VM connection planned separately |
+
+Default application address: http://127.0.0.1:8000.
+
+The application port is bound to Windows loopback. A Kali VM cannot reach it through its own `127.0.0.1`; VMware host networking and application host settings must be configured separately for VM testing.
+
+## Prerequisites
+
+- Docker Desktop running with Linux containers and Docker Compose.
+- Git for Windows.
+- Python 3 available through `py` for the environment-generation script.
+- VS Code or another source editor.
+
+The container supplies Python 3.12 for the application. Native development outside Docker requires a separate Python environment.
+
+Commands below use PowerShell from the project root containing `manage.py` and `compose.yaml`.
+
+## Resume an existing local installation
+
+Start Docker Desktop, then run:
+
+```powershell
+docker compose up -d --wait --wait-timeout 60
+docker compose exec web python manage.py test
+```
+
+Open http://127.0.0.1:8000. Existing accounts, passwords and tickets remain in the database volume. No new migration or seeding step is required unless the schema changes or the database is recreated.
+
+## First-time installation
+
+### 1. Generate local configuration
+
+```powershell
+py scripts/setup_env.py
+```
+
+The script creates `.env` containing a Django secret key and generated account passwords. An existing `.env` is preserved.
+
+| Username | Initial password setting | Role |
 | --- | --- | --- |
-| VS Code | Your Windows laptop | Edit Python, HTML, YAML and documentation. It is an editor, not hosting. |
-| Python 3.12 | Your laptop | Generate the local settings file; optionally run Django without Docker. |
-| Docker Desktop with Compose | Your laptop, using Linux containers | Build and run the application consistently. |
-| Django backend and HTML frontend | One Docker container | Django handles requests and renders HTML; no separate frontend server is needed. |
-| SQLite database | `helpdesk-data` Docker volume | Stores users, sessions, tickets and comments across container restarts. No database cloud service is needed. |
-| Browser | Your laptop | Visit http://127.0.0.1:8000. |
-| Git repository | Local folder, then a private GitHub repository | Track the baseline, later experiment branches and pipeline configuration. |
-| GitHub Actions | GitHub-hosted Linux runner | Run tests, build the image and start a temporary test deployment on the runner. It disappears after the job. |
-| Security scanners, later | CI runner, against code/dependencies/image/test container | Produce findings and security-gate decisions. |
-| Persistent test deployment, if needed later | Private Linux VM or university lab machine | Optional shared environment, separate from the laptop and production. |
+| `alice` | `ALICE_PASSWORD` | Ordinary user |
+| `bob` | `BOB_PASSWORD` | Ordinary user |
+| `admin` | `ADMIN_PASSWORD` | Helpdesk administrator |
 
-For step 1 there is **no need for paid or public hosting**. Your laptop is the application host. The supplied Compose configuration binds its published port to `127.0.0.1`, so it is reachable from that laptop only.
+`.env` is excluded from Git. Each collaborator generates a separate local file and database.
 
-The backend is a Django web server with HTML routes. The project says backend/API: this supplies the backend without a separate REST API. Confirm with your supervisor if they specifically require a JSON API.
+### 2. Confirm database-directory permissions
 
-If you later run a scanner in another container, `localhost` refers to that scanner container. On the same Compose network, its target is `http://web:8000`, not the laptop's `localhost`. A Kali VM also has a different loopback address. For the first milestone, browse and test from Windows; configure any VM access separately rather than opening the lab to the internet.
+The `Dockerfile` database-directory instruction must include write permission for the application user:
 
-## 2. Install the local tools
-
-1. Install VS Code, Python 3.12 and Git for Windows.
-2. Install/start Docker Desktop; use its WSL 2 backend and Linux containers.
-3. In VS Code, install Microsoft's Python extension. The Docker extension is optional.
-4. Extract the ZIP to a normal project folder, for example `C:\Projects\helpdesk-devsecops`.
-5. Choose **File → Open Folder**, selecting the folder containing `manage.py`, `Dockerfile`, `compose.yaml` and `README.md`.
-6. Open **Terminal → New Terminal**. The following commands use Windows PowerShell.
-
-Check tools:
-
-```powershell
-py -3.12 --version
-git --version
-docker --version
-docker compose version
+```dockerfile
+RUN mkdir -p /app/data && chown app:app /app/data && chmod 700 /app/data
 ```
 
-If `py -3.12` is not found, install Python 3.12 with the Windows launcher or use `python` if that points to Python 3.12. Docker itself runs Python inside the container, but this guide also uses local Python to generate `.env`.
+Replace the corresponding instruction if it ends after `chown`. This corrects the read-only directory mode encountered during the initial Windows setup. Rebuilding the image does not change permissions on an existing named volume; see Troubleshooting for that case.
 
-## 3. Create local settings and credentials
-
-In the project folder:
-
-```powershell
-py -3.12 scripts/setup_env.py
-```
-
-This creates `.env` with a random Django secret key and three different random passwords. Open `.env` in VS Code to read them. Usernames are exactly `alice`, `bob`, `admin`; passwords correspond to `ALICE_PASSWORD`, `BOB_PASSWORD`, `ADMIN_PASSWORD`.
-
-The script preserves an existing `.env`. Credentials are not included in the downloaded package and `.env` is excluded from Git and Docker's build context. Do not publish this file or paste its values into the report.
-
-`seed_demo` creates missing users; it does not update existing passwords. Editing a password in `.env` alone will not change an existing database account. To obtain a fresh lab state, follow the reset procedure below.
-
-## 4. Build, initialize and start Docker
-
-Run these commands in order:
+### 3. Build and initialize
 
 ```powershell
 docker compose build
@@ -72,59 +91,24 @@ docker compose run --rm web python manage.py seed_demo
 docker compose up -d --wait --wait-timeout 60
 ```
 
-What happens:
+Open http://127.0.0.1:8000 and sign in. The administrator overview is `/staff/`.
 
-- `build` creates an image containing Python, Django and your application code.
-- `migrate` creates the SQLite database tables from the committed migrations.
-- `seed_demo` creates the accounts and one sample ticket for Alice and Bob.
-- `up` starts the web container and waits for its health check.
+`seed_demo` creates missing accounts and sample tickets. It does not overwrite existing passwords or reset all database contents.
 
-Open **http://127.0.0.1:8000** on Windows. Log in using a password from `.env`.
+## Access rules
 
-There is no Django `/admin/` site here. The helpdesk administrator page is `/staff/`, available only to the `admin` account. In this small application, Django's `is_staff` field represents the helpdesk administrator role; `admin` is not a superuser.
+| Action | Ordinary user | Administrator |
+| --- | --- | --- |
+| Create a ticket | Allowed | Allowed |
+| List/read tickets | Own tickets | All tickets |
+| Add comments | Own tickets | All tickets |
+| Change ticket status | Denied | Allowed |
 
-Useful commands:
+Ownership and roles are checked in the backend. Owner and author values are derived from the authenticated session. Templates escape ticket and comment text; state-changing forms include CSRF tokens. Search uses Django's ORM.
 
-```powershell
-docker compose ps
-docker compose logs -f web
-docker compose exec web python manage.py test --verbosity 2
-docker compose down
-```
+Password-strength validation belongs to the baseline. Any removal of validators must be recorded as a separate experimental change. The helpdesk administrator role uses `is_staff`; the sample admin account is not a Django superuser.
 
-Press Ctrl+C to leave log streaming. `down` stops the container and retains the database volume.
-
-Source files are copied into the image, not mounted live. After editing source in VS Code:
-
-```powershell
-docker compose up -d --build --wait
-```
-
-After changing models, create migrations and keep them in source control. The native Python workflow below is convenient for this; then rebuild the container and run `migrate` before restarting it. Ordinary view/template changes need no migration.
-
-The image uses a non-root user, and Compose drops Linux capabilities and requests `no-new-privileges`. These are starting controls; scanner results still need evaluation. The Python base-image tag is mutable. Record the exact image ID/digest before research experiments, then pin an appropriate digest when freezing the experimental environment.
-
-## 5. Verify the first milestone yourself
-
-Use two different browser profiles or one normal and one private window to keep Alice and Bob's sessions separate.
-
-| Action | Expected result |
-| --- | --- |
-| Open `/` while logged out | Redirect to `/login/`. |
-| Log in as Alice | Only Alice's tickets appear. |
-| Alice creates a ticket | It belongs to Alice, with status Open. |
-| Copy Alice's ticket URL and open it as Bob | 404. The ticket is not exposed. |
-| Bob submits a comment to Alice's ticket using a direct request | Rejected; no comment saved. |
-| Alice directly posts a status change | 403; status unchanged. |
-| Log in as admin and open `/staff/` | All tickets and status controls appear. |
-| Admin changes a ticket to Closed | Status updates. |
-| Alice creates a ticket containing `<script>alert('test')</script>` in the description | Literal text displays; no script executes. |
-| Search for `' OR 1=1 --` | Treated as a search string, not SQL. |
-| POST a form without a CSRF token | 403. |
-
-A forged-request authorization test needs a **valid session and CSRF token**. Otherwise a CSRF rejection can mask a missing authorization check. The automated ownership/role tests isolate authorization; separate tests check CSRF.
-
-Run:
+## Verification
 
 ```powershell
 docker compose exec web python manage.py check
@@ -132,107 +116,174 @@ docker compose exec web python manage.py makemigrations --check --dry-run
 docker compose exec web python manage.py test --verbosity 2
 ```
 
-Expected: no system-check issues, no missing migrations, 22 passing tests. Passing these checks establishes specific properties, not proof that the entire application is vulnerability-free.
+Expected results: no system-check issues, no missing migrations and 22 passing tests.
 
-## 6. Understand the code before changing it
+Manual authorization check:
 
-| File | What you should understand |
+1. Sign in as Alice and open a ticket.
+2. Copy the ticket's URL.
+3. Open an incognito window and sign in as Bob.
+4. Open Alice's ticket URL in Bob's window.
+5. Confirm a 404 response.
+
+Bob must be authenticated to test cross-user authorization. An unauthenticated request tests only the login requirement. Administrator status changes should also be checked manually.
+
+## Password changes
+
+```powershell
+docker compose exec web python manage.py changepassword alice
+```
+
+Substitute `bob` or `admin` as required. Password input is hidden in the terminal. Django stores password hashes in the database; editing `.env` does not change an existing account's password.
+
+## Routine commands
+
+| Operation | Command |
 | --- | --- |
-| `tickets/models.py` | Ticket/Comment fields, foreign keys and status choices. User is Django's built-in model. |
-| `tickets/forms.py` | Accepted browser fields. Owner, author and ticket relationships cannot be mass-assigned. |
-| `tickets/views.py` | Server-side ownership policy, role checks and request handling. |
-| `tickets/urls.py` | URL-to-view mapping. |
-| `templates/` | HTML pages, escaping and CSRF tokens. |
-| `config/settings.py` | Database, authentication middleware, session cookies and environment settings. |
-| `tickets/migrations/0001_initial.py` | Versioned database schema. |
-| `tickets/management/commands/seed_demo.py` | Repeatable creation of lab accounts and sample tickets. |
-| `tickets/tests.py` | Executable examples of the baseline security requirements. |
-| `Dockerfile` | Image build and runtime user. |
-| `compose.yaml` | Port mapping, local environment and persistent database. |
-| `.github/workflows/ci.yml` | Test/build/temporary-deployment automation. |
+| Container status | `docker compose ps` |
+| Follow application logs | `docker compose logs -f web` |
+| Apply source changes | `docker compose up -d --build --wait` |
+| Stop containers | `docker compose stop` |
+| Remove containers, retain database | `docker compose down` |
+| Restart existing installation | `docker compose up -d --wait` |
 
-Example request flow when Alice reads ticket 1:
+Source files are copied into the image. Saved source changes require an image rebuild. Template/view changes do not require database migrations; model changes may require them.
 
-1. Browser sends `GET /tickets/1/` with its session cookie.
-2. Django resolves the session and loads Alice as `request.user`.
-3. `ticket_detail` calls `visible_tickets(request.user)`.
-4. For ordinary users, the database query is restricted to `owner=Alice`.
-5. `get_object_or_404` returns the ticket only if it exists within that restricted query.
-6. Django renders the template with HTML escaping enabled.
+## GitHub setup
 
-For creation, a ModelForm accepts only title and description. The server assigns `ticket.owner = request.user` and the model supplies the initial status. For comments, the server assigns both ticket and author.
+### 1. Prepare the baseline
 
-Django's ORM parameterizes the title search. Passwords are hashed through Django's user methods. Role checks remain application code: Django does not automatically know which user owns a helpdesk ticket.
+Restore password validators if they were removed. Confirm the Dockerfile permission fix and replace the previous README with this file. Run the tests against the rebuilt image.
 
-## 7. Optional: run directly in Python for easier editing
-
-This is an alternative development workflow. Do not run both versions on port 8000 simultaneously. Native Python and Docker use different database locations: native uses `data/db.sqlite3`; Docker uses its named volume.
-
-```powershell
-py -3.12 -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -r requirements.txt
-.\.venv\Scripts\python.exe scripts/setup_env.py
-.\.venv\Scripts\python.exe manage.py migrate
-.\.venv\Scripts\python.exe manage.py seed_demo
-.\.venv\Scripts\python.exe manage.py runserver 127.0.0.1:8000
-```
-
-You do not need to activate the virtual environment or change PowerShell execution policy with these commands. Select `.venv\Scripts\python.exe` via **Python: Select Interpreter** in VS Code. Ctrl+C stops the server; native runserver reloads Python changes automatically.
-
-To create migrations after a model change:
-
-```powershell
-.\.venv\Scripts\python.exe manage.py makemigrations tickets
-.\.venv\Scripts\python.exe manage.py migrate
-.\.venv\Scripts\python.exe manage.py test
-```
-
-Commit the new migration file. For Docker, rebuild and run the same `migrate` command in a one-off web container before starting the new image.
-
-## 8. Put the code in GitHub and verify CI
-
-First initialize local Git:
+For a project not yet initialized in Git:
 
 ```powershell
 git init
-git add .
-git status
-git commit -m "Add helpdesk baseline candidate"
 git branch -M main
 ```
 
-Before committing, verify `.env` and database files do not appear in `git status`. Configure your Git name/email if Git requests them.
+Stage and inspect the project:
 
-Create an empty private GitHub repository (do not initialize another README there). Replace `YOUR-USERNAME` below with your actual account:
+```powershell
+git add .
+git status
+git ls-files -- .env data/*.sqlite3
+```
+
+The final command should produce no output. `.env` and local databases must not be tracked. `.env.example` and `data/.gitkeep` may be committed. If a secret/database file is staged, remove it from tracking and correct `.gitignore` before committing.
+
+```powershell
+git commit -m "Save verified helpdesk baseline and documentation"
+```
+
+If the baseline was already committed and no files changed, Git will report nothing to commit. Existing history should be retained.
+
+Check for an existing baseline tag:
+
+```powershell
+git tag --list baseline-v1
+```
+
+If no tag is listed, create it after verifying the baseline:
+
+```powershell
+git tag baseline-v1
+```
+
+An existing tag identifies its original commit; do not move it to later documentation or scanner changes. A documentation commit after the baseline tag is acceptable.
+
+### 2. Create the remote repository
+
+On GitHub, create a **private** repository named `helpdesk-devsecops`. Leave README, licence and `.gitignore` initialization disabled because these files/history already exist locally.
+
+Replace `YOUR-USERNAME` with the repository owner's GitHub username:
 
 ```powershell
 git remote add origin https://github.com/YOUR-USERNAME/helpdesk-devsecops.git
 git push -u origin main
-```
-
-Open the GitHub repository's **Actions** tab. The workflow will:
-
-1. Install Python dependencies and generate disposable environment values.
-2. Check Django configuration and migration consistency.
-3. Run the 22 tests.
-4. Build the Docker image only after the test job succeeds.
-5. Migrate/seed a fresh Docker volume, start a temporary application, and check `/healthz/`.
-6. Remove the temporary deployment and volume.
-
-This workflow does **not** install SAST, SCA, secret or container scanners yet. Its `needs: tests` condition is a test/build dependency, not the project's required scanner-based security gate. It also does not deploy to your laptop. GitHub-hosted runners cannot access a service at your laptop's `localhost`.
-
-After your local Docker tests and GitHub workflow pass:
-
-```powershell
-git tag baseline-v1
 git push origin baseline-v1
 ```
 
-Record `git rev-parse HEAD`, Python/dependency versions, Docker version and base-image digest in your experiment notes. Keep the verified baseline as a reference. Add security controls later in their own commits.
+Complete GitHub authentication if prompted. If `origin` already exists, inspect `git remote -v` and use the existing remote if correct rather than adding it again.
 
-## 9. Reset to known demo data
+### 3. Add the collaborator
 
-For a fresh Docker database, the following **deletes all lab tickets, comments and accounts in the Compose volume**:
+In the GitHub repository, open **Settings → Collaborators → Add people**. Select the partner's GitHub account and send the invitation. Access becomes available after acceptance.
+
+The partner clones the repository on their own computer:
+
+```powershell
+git clone https://github.com/YOUR-USERNAME/helpdesk-devsecops.git
+cd helpdesk-devsecops
+```
+
+Then follow First-time installation. The clone contains code and documentation, not the first developer's `.env`, database or changed passwords. On the same laptop, use the existing installation and Resume instructions instead.
+
+### 4. Check CI
+
+Open the repository's **Actions** tab after pushing. The supplied workflow checks configuration/migrations, runs tests, builds a Docker image, initializes a fresh database, starts a temporary deployment and checks `/healthz/`.
+
+The workflow contains no security scanners yet. Test-job dependencies are not the required scanner-based security gate. CI runs on GitHub's runner and does not deploy to either developer's laptop.
+
+### 5. Collaborate through branches
+
+Start changes from an updated `main` with no uncommitted work:
+
+```powershell
+git switch main
+git pull --ff-only
+git switch -c feature/security-scans
+```
+
+After editing and verification:
+
+```powershell
+git add .
+git diff --cached
+git commit -m "Add initial security scanning"
+git push -u origin feature/security-scans
+```
+
+Open a pull request targeting `main` for partner review. Vulnerability variants should branch from the documented experiment baseline and remain separate from the secure mainline.
+
+## Troubleshooting
+
+### SQLite: unable to open database file
+
+Check folder ownership and permissions:
+
+```powershell
+docker compose run --rm web python -c "import os; from pathlib import Path; p=Path('/app/data'); print('User:', os.getuid()); print('Owner:', p.stat().st_uid); print('Mode:', oct(p.stat().st_mode & 0o777)); print('Writable:', os.access(p, os.W_OK))"
+```
+
+Expected: user/owner `10001`, mode `0o700` and writable `True`. If ownership is incorrect, repair it with a one-off container:
+
+```powershell
+docker compose run --rm --user root --cap-add CHOWN --cap-add DAC_OVERRIDE web chown -R 10001:10001 /app/data
+```
+
+Then apply folder permissions as the application user:
+
+```powershell
+docker compose run --rm web chmod 700 /app/data
+```
+
+Retry `migrate`. The temporary ownership-repair container does not change the application's normal runtime user.
+
+### Other common issues
+
+| Symptom | Resolution |
+| --- | --- |
+| Docker daemon unavailable | Start Docker Desktop. |
+| Python 3.12 launcher unavailable | Use `py scripts/setup_env.py` with an installed Python 3; the application uses container Python. |
+| No such database table | Run `migrate` against the Docker volume. |
+| Saved source changes absent | Rebuild the image. |
+| `.env` password differs from login | Use `changepassword`; existing accounts are preserved by seeding. |
+| Port 8000 occupied | Stop the conflicting process or change the Compose host port. |
+
+## Resetting lab data
+
+The following deletes the application's Docker database volume, including all accounts, comments and tickets. It is not required for normal shutdown or handover.
 
 ```powershell
 docker compose down -v
@@ -242,43 +293,24 @@ docker compose run --rm web python manage.py seed_demo
 docker compose up -d --wait
 ```
 
-The existing `.env` is preserved, so new accounts use the same local passwords. Running just `seed_demo` is idempotent but is not a full database reset.
+New accounts use the initial passwords in `.env`.
 
-For native Python, stop runserver, delete `data/db.sqlite3` and repeat `migrate`/`seed_demo`. Keep native and Docker reset procedures separate.
+## Remaining project work
 
-## 10. Work after step 1
+1. Verify the initial workflow on GitHub.
+2. Integrate SAST, SCA, secret scanning and container scanning.
+3. Implement and document a scanner-based security gate.
+4. Add DAST against the isolated test deployment if included in scope.
+5. Define approximately 12–16 controlled vulnerability variants and their expected outcomes.
+6. Compare control configurations, detection coverage, gate outcomes and execution overhead.
 
-The attached brief asks for at least 3–4 security controls, an automated security gate, approximately 12–16 controlled variants, comparison configurations C0–C5 and an experimental report. Use `docs/EXPERIMENT_PLAN.md` and `docs/results-template.csv` as starting points.
+Baseline regression failures must be recorded separately from scanner findings. An early test failure must not prevent collection of scanner results in the measurement workflow. DAST requires an already running target; its gate can prevent later promotion, not the test deployment that precedes it.
 
-Suggested order:
+Methodology and results templates are in `docs/EXPERIMENT_PLAN.md` and `docs/results-template.csv`. Passing the baseline tests establishes specific tested properties, not absence of all vulnerabilities. The application uses Django's development server for a local research environment; public production hosting is outside the current setup.
 
-1. Verify/tag the application baseline.
-2. Integrate SAST, SCA, secret scanning and container scanning, retaining machine-readable outputs.
-3. Add a gate based on documented findings/severity policy, then a temporary test deployment behind that gate.
-4. Add DAST against that deployment, with authenticated coverage where needed.
-5. Define each vulnerability's ground truth before running scanners.
-6. Compare configurations and record findings, misses, gate outcomes and timings.
+## Documentation
 
-DAST after test deployment cannot count as detection **before that deployment**. Define whether its gate stops promotion to a later release stage. Keep these outcomes separate in the results.
-
-If a persistent target becomes necessary, use a private Linux lab VM with Docker and a deployment mechanism you control. Keep the intentionally vulnerable variants inside the controlled lab. Remote/public hosting requires a separate deployment design: production WSGI serving, HTTPS, secure cookies, secrets management and login-abuse controls. This starter intentionally uses Django's local research/development server and has no login rate limiting.
-
-## Troubleshooting
-
-- **Cannot connect to Docker daemon:** start Docker Desktop and check Linux-container mode.
-- **Port 8000 in use:** stop native runserver/another container. Alternatively change the Compose host side to `127.0.0.1:8002:8000` and browse port 8002.
-- **Missing `.env` or secret key:** run `py -3.12 scripts/setup_env.py` from the extracted project root.
-- **No such table:** run Docker `migrate`; native migration does not initialize the Docker volume.
-- **Old code appears:** rebuild with `docker compose up -d --build --wait`.
-- **Incorrect password after editing `.env`:** seed preserves existing users; reset the disposable database or change the password with Django's `changepassword` command.
-- **403 on a form:** use the same host (`127.0.0.1`) throughout, enable browser cookies and submit the actual form, which includes its CSRF token.
-- **GitHub workflow missing:** ensure `.github/workflows/ci.yml` was included when extracting the ZIP and committed.
-
-## References
-
-- Project scope: supplied Cyber3_DevSecOps_Project_Expectations.docx(1).pdf, sections 3–10.
-- Django security: https://docs.djangoproject.com/en/5.2/topics/security/
-- Django authentication: https://docs.djangoproject.com/en/5.2/topics/auth/default/
-- Docker Compose: https://docs.docker.com/compose/gettingstarted/
-- Docker published ports: https://docs.docker.com/get-started/docker-concepts/running-containers/publishing-ports/
-- GitHub Python CI: https://docs.github.com/en/actions/tutorials/build-and-test-code/python
+- [Django security](https://docs.djangoproject.com/en/5.2/topics/security/)
+- [Docker Compose](https://docs.docker.com/compose/gettingstarted/)
+- [Adding local code to GitHub](https://docs.github.com/en/migrations/importing-source-code/using-the-command-line-to-import-source-code/adding-locally-hosted-code-to-github)
+- [Inviting repository collaborators](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/repository-access-and-collaboration/inviting-collaborators-to-a-personal-repository)
