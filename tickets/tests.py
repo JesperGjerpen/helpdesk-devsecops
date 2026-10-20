@@ -1,3 +1,7 @@
+import os
+import runpy
+from pathlib import Path
+from unittest.mock import patch
 from django.contrib.auth import get_user_model
 from django.test import Client, TestCase
 from django.urls import reverse
@@ -165,3 +169,40 @@ class AccessControlTests(TestCase):
         self.assertRedirects(response, reverse("ticket_list"))
         self.assertEqual(self.client.post(reverse("logout")).status_code, 302)
         self.assertEqual(self.client.get(reverse("ticket_list")).status_code, 302)
+
+
+class SettingsConfigurationTests(TestCase):
+    settings_path = Path(__file__).resolve().parents[1] / "config" / "settings.py"
+
+    def load_settings(self, env_overrides):
+        with patch.dict(os.environ, env_overrides, clear=False):
+            return runpy.run_path(str(self.settings_path))
+
+    def test_database_defaults_to_sqlite_when_database_url_missing(self):
+        settings_module = self.load_settings({
+            "DJANGO_SECRET_KEY": "unit-test-secret-key",
+            "DATABASE_URL": "",
+        })
+        self.assertEqual(settings_module["DATABASES"]["default"]["ENGINE"], "django.db.backends.sqlite3")
+        self.assertTrue(str(settings_module["DATABASES"]["default"]["NAME"]).endswith("data/db.sqlite3"))
+
+    def test_database_url_enables_postgresql_and_https_settings(self):
+        settings_module = self.load_settings({
+            "DJANGO_SECRET_KEY": "unit-test-secret-key",
+            "DATABASE_URL": "postgresql://helpdesk@db.example.com:5432/helpdesk",
+            "DJANGO_HTTPS": "true",
+            "DJANGO_SECURE_SSL_REDIRECT": "true",
+            "DJANGO_SECURE_HSTS_SECONDS": "3600",
+            "DJANGO_SECURE_HSTS_INCLUDE_SUBDOMAINS": "true",
+            "DJANGO_SECURE_HSTS_PRELOAD": "true",
+            "DATABASE_SSL_REQUIRE": "true",
+        })
+        self.assertEqual(settings_module["DATABASES"]["default"]["ENGINE"], "django.db.backends.postgresql")
+        self.assertEqual(settings_module["DATABASES"]["default"]["OPTIONS"]["sslmode"], "require")
+        self.assertTrue(settings_module["SESSION_COOKIE_SECURE"])
+        self.assertTrue(settings_module["CSRF_COOKIE_SECURE"])
+        self.assertEqual(settings_module["SECURE_PROXY_SSL_HEADER"], ("HTTP_X_FORWARDED_PROTO", "https"))
+        self.assertTrue(settings_module["SECURE_SSL_REDIRECT"])
+        self.assertEqual(settings_module["SECURE_HSTS_SECONDS"], 3600)
+        self.assertTrue(settings_module["SECURE_HSTS_INCLUDE_SUBDOMAINS"])
+        self.assertTrue(settings_module["SECURE_HSTS_PRELOAD"])

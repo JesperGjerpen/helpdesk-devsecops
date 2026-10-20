@@ -22,8 +22,8 @@ The application provides a baseline for evaluating security controls. Controlled
 | Component | Environment |
 | --- | --- |
 | Source editing | VS Code on Windows |
-| Application | Django with server-rendered HTML, in Docker Desktop |
-| Database | SQLite in the `helpdesk-data` Docker volume |
+| Application | Django with server-rendered HTML, in Docker Desktop (Gunicorn in container runtime) |
+| Database | SQLite in the `helpdesk-data` Docker volume (local baseline) |
 | Version control | Git; private GitHub repository |
 | CI | GitHub Actions: tests, image build and temporary deployment |
 | Manual security testing | Browser/Caido; Kali VM connection planned separately |
@@ -118,6 +118,12 @@ docker compose exec web python manage.py test --verbosity 2
 
 Expected results: no system-check issues, no missing migrations and 22 passing tests.
 
+Deployment-readiness check (production-style settings in CI/local shell):
+
+```powershell
+python manage.py check --deploy --fail-level WARNING
+```
+
 Manual authorization check:
 
 1. Sign in as Alice and open a ticket.
@@ -148,6 +154,42 @@ Substitute `bob` or `admin` as required. Password input is hidden in the termina
 | Restart existing installation | `docker compose up -d --wait` |
 
 Source files are copied into the image. Saved source changes require an image rebuild. Template/view changes do not require database migrations; model changes may require them.
+
+## Azure Container Apps deployment prerequisites
+
+Production deployment uses Gunicorn in the container (`config.wsgi:application`) and should use managed PostgreSQL through `DATABASE_URL`.
+
+Required runtime variables for Azure:
+
+- `DJANGO_SECRET_KEY` (strong random value)
+- `DJANGO_DEBUG=false`
+- `DJANGO_ALLOWED_HOSTS` (include the Azure app hostname/custom domain)
+- `DATABASE_URL` (Azure Database for PostgreSQL connection string)
+
+Recommended HTTPS/security variables behind Azure ingress:
+
+- `DJANGO_HTTPS=true`
+- `DJANGO_SECURE_SSL_REDIRECT=true`
+- `DJANGO_SECURE_HSTS_SECONDS` (for example `31536000`)
+- `DJANGO_SECURE_HSTS_INCLUDE_SUBDOMAINS=true` (if applicable)
+- `DJANGO_SECURE_HSTS_PRELOAD=true` (only if your domain is preload-ready)
+
+Optional database tuning:
+
+- `DATABASE_CONN_MAX_AGE=600`
+- `DATABASE_SSL_REQUIRE=true` (default is true when `DATABASE_URL` is set)
+
+SQLite remains supported through `DATABASE_PATH` when `DATABASE_URL` is not set (local Docker Compose and ephemeral CI). SQLite is not suitable for persistent cloud production data.
+
+Expected Azure flow:
+
+1. GitHub Actions validates code/tests/container and deploy checks.
+2. Build and publish container image to registry.
+3. Azure Container Apps deploys the image.
+4. Startup command runs Gunicorn on port `8000`.
+5. Azure health probes target `/healthz/`.
+
+Do **not** run `python manage.py seed_demo` against production data.
 
 ## GitHub setup
 
@@ -306,7 +348,7 @@ New accounts use the initial passwords in `.env`.
 
 Baseline regression failures must be recorded separately from scanner findings. An early test failure must not prevent collection of scanner results in the measurement workflow. DAST requires an already running target; its gate can prevent later promotion, not the test deployment that precedes it.
 
-Methodology and results templates are in `docs/EXPERIMENT_PLAN.md` and `docs/results-template.csv`. Passing the baseline tests establishes specific tested properties, not absence of all vulnerabilities. The application uses Django's development server for a local research environment; public production hosting is outside the current setup.
+Methodology and results templates are in `docs/EXPERIMENT_PLAN.md` and `docs/results-template.csv`. Passing the baseline tests establishes specific tested properties, not absence of all vulnerabilities. Local research uses Docker Compose and SQLite fallback; production-style container runtime uses Gunicorn with managed PostgreSQL via `DATABASE_URL`.
 
 ## Documentation
 
