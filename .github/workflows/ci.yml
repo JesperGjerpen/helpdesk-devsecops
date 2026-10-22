@@ -1,21 +1,31 @@
-name: Baseline tests and container smoke test
+name: CI
 on:
   push:
+    branches:
+      - main
   pull_request:
+    branches:
+      - main
 permissions:
   contents: read
 jobs:
   tests:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v6
+      - name: Check out repository
+        uses: actions/checkout@v4
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v6
         with:
           python-version: "3.12"
-      - run: python -m pip install -r requirements.txt
-      - run: python scripts/setup_env.py
-      - run: python manage.py check
-      - run: python manage.py check --deploy --fail-level WARNING
+      - name: Install dependencies
+        run: python -m pip install -r requirements.txt
+      - name: Generate local test environment
+        run: python scripts/setup_env.py
+      - name: Run Django check
+        run: python manage.py check
+      - name: Run deployment check
+        run: python manage.py check --deploy --fail-level WARNING
         env:
           DJANGO_SECRET_KEY: ci-check-deploy-secret-key-with-sufficient-length-and-entropy-for-deploy-check-only
           DJANGO_DEBUG: "false"
@@ -25,20 +35,32 @@ jobs:
           DJANGO_SECURE_HSTS_SECONDS: "3600"
           DJANGO_SECURE_HSTS_INCLUDE_SUBDOMAINS: "true"
           DJANGO_SECURE_HSTS_PRELOAD: "true"
-      - run: python manage.py makemigrations --check --dry-run
-      - run: python manage.py test --verbosity 2
+      - name: Check migrations
+        run: python manage.py makemigrations --check --dry-run
+      - name: Run Django tests
+        run: python manage.py test --verbosity 2
+
   container:
     needs: tests
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - run: python scripts/setup_env.py
-      - run: docker compose build
-      - run: docker compose run --rm web python manage.py migrate --noinput
-      - run: docker compose run --rm web python manage.py seed_demo
-      - run: docker compose up -d --wait --wait-timeout 60
-      - run: curl --fail http://127.0.0.1:8000/healthz/
+      - name: Check out repository
+        uses: actions/checkout@v4
+      - name: Generate local test environment
+        run: python scripts/setup_env.py
+      - name: Build Docker image
+        run: docker compose build
+      - name: Run migrations
+        run: docker compose run --rm web python manage.py migrate --noinput
+      - name: Seed demo data
+        run: docker compose run --rm web python manage.py seed_demo
+      - name: Start stack and wait
+        run: docker compose up -d --wait --wait-timeout 60
+      - name: Probe health endpoint
+        run: curl --fail http://127.0.0.1:8000/healthz/
       - if: failure()
+        name: Show logs on failure
         run: docker compose logs
       - if: always()
+        name: Tear down stack
         run: docker compose down -v
