@@ -87,3 +87,56 @@ jobs:
           path: trivy-sca-results.json
           if-no-files-found: warn
           retention-days: 30
+        
+    gitleaks:
+    name: Gitleaks Secret Scanning
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+
+    steps:
+      - name: Check out repository with full history
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install Gitleaks
+        env:
+          GITLEAKS_VERSION: "8.24.3"
+        run: |
+          set -euo pipefail
+          archive="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          checksums="gitleaks_${GITLEAKS_VERSION}_checksums.txt"
+          release="https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}"
+
+          mkdir -p "$RUNNER_TEMP/gitleaks"
+          cd "$RUNNER_TEMP/gitleaks"
+
+          curl --fail --silent --show-error --location \
+            "$release/$archive" --output "$archive"
+          curl --fail --silent --show-error --location \
+            "$release/$checksums" --output "$checksums"
+
+          grep -F " $archive" "$checksums" | sha256sum --check -
+          tar -xzf "$archive" gitleaks
+          sudo install -m 0755 gitleaks /usr/local/bin/gitleaks
+          gitleaks version
+
+      - name: Scan Git history for secrets
+        run: |
+          gitleaks git . \
+            --redact \
+            --verbose \
+            --report-format json \
+            --report-path "$RUNNER_TEMP/gitleaks-report.json" \
+            --exit-code 1
+
+      - name: Upload Gitleaks report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gitleaks-results
+          path: ${{ runner.temp }}/gitleaks-report.json
+          retention-days: 30
+          if-no-files-found: warn
