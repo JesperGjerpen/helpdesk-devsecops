@@ -1,4 +1,4 @@
-# Helpdesk DevSecOps Lab
+# Helpdesk DevSecOps Lab V2
 
 Containerized Django helpdesk application for the Cyber 3 project, **Design and Experimental Evaluation of a DevSecOps Platform for Secure Software Delivery**.
 
