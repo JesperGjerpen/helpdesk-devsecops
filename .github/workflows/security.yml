@@ -88,7 +88,7 @@ jobs:
           if-no-files-found: warn
           retention-days: 30
         
-    gitleaks:
+  gitleaks:
     name: Gitleaks Secret Scanning
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -140,3 +140,5 @@ jobs:
           path: ${{ runner.temp }}/gitleaks-report.json
           retention-days: 30
           if-no-files-found: warn
+
+ 
