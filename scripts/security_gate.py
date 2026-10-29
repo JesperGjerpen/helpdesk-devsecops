@@ -204,6 +204,12 @@ def main():
         type=Path,
         default=Path("gate-decision.json"),
     )
+    parser.add_argument(
+        "--job-status-file",
+        type=Path,
+        default=None,
+        help="Optional JSON file containing required scanner job statuses",
+    )
     args = parser.parse_args()
 
     scanner_results = {}
@@ -236,6 +242,19 @@ def main():
                 "blocking_findings": None,
             }
             errors.append(f"{name}: {exc}")
+
+    if args.job_status_file is not None:
+        try:
+            job_statuses = load_json(args.job_status_file)
+            if not isinstance(job_statuses, dict):
+                raise ReportError("Job statuses must be a JSON object")
+            for job_name, status in job_statuses.items():
+                if status != "success":
+                    errors.append(
+                        f"Required scanner job {job_name}: {status}"
+                    )
+        except ReportError as exc:
+            errors.append(f"GitHub job status validation: {exc}")
 
     if errors:
         policy_decision = "ERROR"
