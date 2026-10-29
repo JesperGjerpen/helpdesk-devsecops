@@ -138,14 +138,14 @@ jobs:
             --redact \
             --verbose \
             --report-format json \
-            --report-path "$RUNNER_TEMP/gitleaks-report.json" \
+            --report-path "gitleaks-results.json" \
             --exit-code 1
 
       - name: Ensure empty Gitleaks report exists
         if: success()
         run: |
-          if [ ! -f "$RUNNER_TEMP/gitleaks-report.json" ]; then
-            printf '[]\n' > "$RUNNER_TEMP/gitleaks-report.json"
+          if [ ! -f "gitleaks-results.json" ]; then
+            printf '[]\n' > "gitleaks-results.json"
           fi
 
       - name: Upload Gitleaks report
@@ -153,7 +153,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: gitleaks-results
-          path: ${{ runner.temp }}/gitleaks-report.json
+          path: gitleaks-results.json
           retention-days: 30
           if-no-files-found: warn
 
