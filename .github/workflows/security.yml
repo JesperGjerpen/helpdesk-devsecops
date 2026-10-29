@@ -11,6 +11,15 @@ on:
       - main
       - develop
   workflow_dispatch:
+    inputs:
+      gate_mode:
+        description: "Security gate mode"
+        required: true
+        type: choice
+        default: observe
+        options:
+          - observe
+          - enforce
 
 permissions:
   contents: read
@@ -132,6 +141,13 @@ jobs:
             --report-path "$RUNNER_TEMP/gitleaks-report.json" \
             --exit-code 1
 
+      - name: Ensure empty Gitleaks report exists
+        if: success()
+        run: |
+          if [ ! -f "$RUNNER_TEMP/gitleaks-report.json" ]; then
+            printf '[]\n' > "$RUNNER_TEMP/gitleaks-report.json"
+          fi
+
       - name: Upload Gitleaks report
         if: always()
         uses: actions/upload-artifact@v4
@@ -140,6 +156,166 @@ jobs:
           path: ${{ runner.temp }}/gitleaks-report.json
           retention-days: 30
           if-no-files-found: warn
+
+  security-gate:
+    name: Security Gate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+
+    needs:
+      - semgrep
+      - trivy-sca
+      - gitleaks
+      - trivy_image
+      - trivy_config
+
+    if: ${{ always() }}
+
+    outputs:
+      release_allowed: ${{ steps.decision.outputs.release_allowed }}
+      policy_decision: ${{ steps.decision.outputs.policy_decision }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Download scanner artifacts
+        uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          path: reports
+          merge-multiple: true
+
+      - name: Record scanner job statuses
+        env:
+          SCANNER_JOBS: ${{ toJSON(needs) }}
+        run: |
+          python - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          jobs = json.loads(os.environ["SCANNER_JOBS"])
+          statuses = {
+              name: details["result"]
+              for name, details in jobs.items()
+          }
+
+          Path("scanner-job-statuses.json").write_text(
+              json.dumps(statuses, indent=2),
+              encoding="utf-8"
+          )
+
+          print("Scanner job statuses:", statuses)
+          PY
+
+      - name: Evaluate security gate
+        id: evaluate
+        continue-on-error: true
+        env:
+          GATE_MODE: ${{ github.event_name == 'workflow_dispatch' && inputs.gate_mode == 'enforce' && 'enforce' || 'observe' }}
+        run: |
+          python scripts/security_gate.py \
+            --reports-dir reports \
+            --job-status-file scanner-job-statuses.json \
+            --mode "$GATE_MODE" \
+            --output gate-decision.json
+
+      - name: Publish gate decision
+        id: decision
+        if: always()
+        run: |
+          python - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          path = Path("gate-decision.json")
+          output = Path("gate-decision.json")
+
+          if path.is_file():
+              data = json.loads(path.read_text(encoding="utf-8"))
+          else:
+              data = {
+                  "policy_decision": "ERROR",
+                  "release_allowed": False,
+                  "errors": ["Gate script did not produce a decision"]
+              }
+              output.write_text(
+                  json.dumps(data, indent=2),
+                  encoding="utf-8"
+              )
+
+          decision = data["policy_decision"]
+          allowed = bool(data["release_allowed"])
+
+          with open(
+              Path(os.environ["GITHUB_OUTPUT"]),
+              "a",
+              encoding="utf-8"
+          ) as file:
+              file.write(f"policy_decision={decision}\n")
+              file.write(f"release_allowed={str(allowed).lower()}\n")
+
+          print(f"Security policy decision: {decision}")
+          print(f"Release allowed: {allowed}")
+          PY
+
+      - name: Upload gate decision
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gate-decision
+          path: |
+            gate-decision.json
+            scanner-job-statuses.json
+          if-no-files-found: warn
+          retention-days: 30
+
+      - name: Enforce gate decision
+        env:
+          GATE_MODE: ${{ github.event_name == 'workflow_dispatch' && inputs.gate_mode == 'enforce' && 'enforce' || 'observe' }}
+        run: |
+          python - <<'PY'
+          import json
+          import os
+          import sys
+
+          with open("gate-decision.json", encoding="utf-8") as file:
+              result = json.load(file)
+
+          if not result["release_allowed"]:
+              print("Release approval denied.")
+              sys.exit(1)
+
+          print(
+              "Gate completed:",
+              result["policy_decision"],
+              "mode:", os.environ["GATE_MODE"]
+          )
+          PY
+
+  simulated-release-promotion:
+    name: Simulated Release Promotion
+    runs-on: ubuntu-24.04
+    needs: security-gate
+    if: >-
+      ${{
+        github.event_name == 'workflow_dispatch' &&
+        inputs.gate_mode == 'enforce' &&
+        needs.security-gate.result == 'success' &&
+        needs.security-gate.outputs.release_allowed == 'true'
+      }}
+
+    steps:
+      - name: Promote approved release candidate
+        run: |
+          echo "Simulated release promotion approved by the security gate."
 
   trivy_image:
     name: Trivy Container Image Scan
