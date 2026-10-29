@@ -13,8 +13,9 @@ The application provides a baseline for evaluating security controls. Controlled
 | Cross-user ticket access | Manually verified: Bob receives 404 for Alice's ticket |
 | Automated application tests | 22 tests passed locally on 30 September 2026 |
 | Git baseline commit/tag | To be confirmed in the local repository |
-| GitHub Actions workflow | Included; remote execution pending |
-| Security scanners and scanner-based security gate | Planned |
+| GitHub Actions application workflow | Included: checks, tests, image build and health probe |
+| Security scanning workflow | Included: Semgrep SAST, Trivy SCA/configuration/image scans and Gitleaks |
+| Scanner-based security gate | Reports are uploaded as artifacts; enforcement thresholds are still being evaluated |
 | Controlled vulnerability dataset and evaluation | Planned |
 
 ## Architecture
@@ -31,6 +32,8 @@ The application provides a baseline for evaluating security controls. Controlled
 Default application address: http://127.0.0.1:8000.
 
 The application port is bound to Windows loopback. A Kali VM cannot reach it through its own `127.0.0.1`; VMware host networking and application host settings must be configured separately for VM testing.
+
+The application exposes `GET /healthz/` for Docker and CI health checks. The endpoint verifies that Django can reach the configured database and returns `{"status": "ok"}` when healthy.
 
 ## Prerequisites
 
@@ -118,7 +121,7 @@ docker compose exec web python manage.py test --verbosity 2
 
 Expected results: no system-check issues, no missing migrations and 22 passing tests.
 
-Deployment-readiness check (production-style settings in CI/local shell):
+Deployment-readiness check:
 
 ```powershell
 python manage.py check --deploy --fail-level WARNING
@@ -155,41 +158,14 @@ Substitute `bob` or `admin` as required. Password input is hidden in the termina
 
 Source files are copied into the image. Saved source changes require an image rebuild. Template/view changes do not require database migrations; model changes may require them.
 
-## Azure Container Apps deployment prerequisites
+## Hosting
 
-Production deployment uses Gunicorn in the container (`config.wsgi:application`) and should use managed PostgreSQL through `DATABASE_URL`.
+The application is hosted locally with Docker Desktop and Docker Compose. The Compose
+configuration runs Django with Gunicorn in the container and stores the SQLite database
+in the persistent `helpdesk-data` Docker volume.
 
-Required runtime variables for Azure:
-
-- `DJANGO_SECRET_KEY` (strong random value)
-- `DJANGO_DEBUG=false`
-- `DJANGO_ALLOWED_HOSTS` (include the Azure app hostname/custom domain)
-- `DATABASE_URL` (Azure Database for PostgreSQL connection string)
-
-Recommended HTTPS/security variables behind Azure ingress:
-
-- `DJANGO_HTTPS=true`
-- `DJANGO_SECURE_SSL_REDIRECT=true`
-- `DJANGO_SECURE_HSTS_SECONDS` (for example `31536000`)
-- `DJANGO_SECURE_HSTS_INCLUDE_SUBDOMAINS=true` (if applicable)
-- `DJANGO_SECURE_HSTS_PRELOAD=true` (only if your domain is preload-ready)
-
-Optional database tuning:
-
-- `DATABASE_CONN_MAX_AGE=600`
-- `DATABASE_SSL_REQUIRE=true` (default is true when `DATABASE_URL` is set)
-
-SQLite remains supported through `DATABASE_PATH` when `DATABASE_URL` is not set (local Docker Compose and ephemeral CI). SQLite is not suitable for persistent cloud production data.
-
-Expected Azure flow:
-
-1. GitHub Actions validates code/tests/container and deploy checks.
-2. Build and publish container image to registry.
-3. Azure Container Apps deploys the image.
-4. Startup command runs Gunicorn on port `8000`.
-5. Azure health probes target `/healthz/`.
-
-Do **not** run `python manage.py seed_demo` against production data.
+GitHub Actions runs validation in temporary Linux containers on GitHub-hosted runners;
+it does not provide application hosting or deploy the application.
 
 ## GitHub setup
 
@@ -261,11 +237,19 @@ cd helpdesk-devsecops
 
 Then follow First-time installation. The clone contains code and documentation, not the first developer's `.env`, database or changed passwords. On the same laptop, use the existing installation and Resume instructions instead.
 
-### 4. Check CI
+### 4. Check CI and security scans
 
 Open the repository's **Actions** tab after pushing. The supplied workflow checks configuration/migrations, runs tests, builds a Docker image, initializes a fresh database, starts a temporary deployment and checks `/healthz/`.
 
-The workflow contains no security scanners yet. Test-job dependencies are not the required scanner-based security gate. CI runs on GitHub's runner and does not deploy to either developer's laptop.
+The `Security Scanning` workflow runs on pushes and pull requests targeting `main` or `develop`, and can also be started manually. It currently includes:
+
+- **Semgrep SAST** with Python, Django and security-audit rules.
+- **Trivy SCA** for vulnerable Python dependencies.
+- **Gitleaks** for secrets in the complete Git history.
+- **Trivy container image scanning** for OS and library vulnerabilities.
+- **Trivy configuration scanning** for supported repository configuration files.
+
+Each scan writes a JSON report and uploads it as a GitHub Actions artifact, including when a scan reports findings. The current workflow is intended to collect evidence while the experiment's severity thresholds and blocking security gate are evaluated. CI runs on GitHub's runner and does not deploy to either developer's laptop.
 
 ### 5. Collaborate through branches
 
@@ -340,15 +324,14 @@ New accounts use the initial passwords in `.env`.
 ## Remaining project work
 
 1. Verify the initial workflow on GitHub.
-2. Integrate SAST, SCA, secret scanning and container scanning.
-3. Implement and document a scanner-based security gate.
-4. Add DAST against the isolated test deployment if included in scope.
-5. Define approximately 12–16 controlled vulnerability variants and their expected outcomes.
-6. Compare control configurations, detection coverage, gate outcomes and execution overhead.
+2. Implement and document scanner severity thresholds and a blocking security gate.
+3. Add DAST against the isolated test deployment if included in scope.
+4. Define approximately 12–16 controlled vulnerability variants and their expected outcomes.
+5. Compare control configurations, detection coverage, gate outcomes and execution overhead.
 
 Baseline regression failures must be recorded separately from scanner findings. An early test failure must not prevent collection of scanner results in the measurement workflow. DAST requires an already running target; its gate can prevent later promotion, not the test deployment that precedes it.
 
-Methodology and results templates are in `docs/EXPERIMENT_PLAN.md` and `docs/results-template.csv`. Passing the baseline tests establishes specific tested properties, not absence of all vulnerabilities. Local research uses Docker Compose and SQLite fallback; production-style container runtime uses Gunicorn with managed PostgreSQL via `DATABASE_URL`.
+Methodology and results templates are in `docs/EXPERIMENT_PLAN.md` and `docs/results-template.csv`. Passing the baseline tests establishes specific tested properties, not absence of all vulnerabilities. Local research and hosting use Docker Compose with SQLite. Scanner reports are retained as workflow artifacts for 30 days.
 
 ## Documentation
 
