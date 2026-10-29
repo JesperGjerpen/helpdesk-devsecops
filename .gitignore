@@ -10,3 +10,5 @@ data/*
 *.sqlite3-*
 reports/
 .vscode/
+gate-test-reports/
+gate-decision.json
