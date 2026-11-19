@@ -339,3 +339,5 @@ Methodology and results templates are in `docs/EXPERIMENT_PLAN.md` and `docs/res
 - [Docker Compose](https://docs.docker.com/compose/gettingstarted/)
 - [Adding local code to GitHub](https://docs.github.com/en/migrations/importing-source-code/using-the-command-line-to-import-source-code/adding-locally-hosted-code-to-github)
 - [Inviting repository collaborators](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/repository-access-and-collaboration/inviting-collaborators-to-a-personal-repository)
+
+<!-- Supervisor demo: testing GitHub Actions -->
