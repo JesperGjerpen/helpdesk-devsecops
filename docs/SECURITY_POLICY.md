@@ -99,15 +99,26 @@ The security gate will be evaluated for:
 - Decisions made when scanner execution fails.
 - Additional pipeline execution overhead.
 
-Configurations C0–C4 observe scanner findings without enforcing vulnerability-based blocking.
+The experimental workflow uses the scanner set configured for each C0–C5 run:
 
-Configuration C5 enforces the security gate.
+| Configuration | Required reports | Gate mode |
+|---|---|---|
+| C0 | None | Observe |
+| C1 | Semgrep | Observe |
+| C2 | Semgrep, Trivy SCA | Observe |
+| C3 | Semgrep, Trivy SCA, Gitleaks | Observe |
+| C4 | Semgrep, Trivy SCA, Gitleaks, Trivy image | Observe |
+| C5 | Semgrep, Trivy SCA, Gitleaks, Trivy image | Enforce |
+
+Trivy configuration scanning remains part of the normal `security.yml` workflow but is not enabled in the experimental C0–C5 matrix. A scanner intentionally disabled by the selected configuration is recorded as `NOT_RUN`, not treated as an error. For enabled scanners, failed or skipped jobs and missing or invalid reports produce `ERROR`.
+
+Configurations C0–C4 calculate and record the policy result in observe mode; vulnerability findings do not enforce a block. C5 enforces the thresholds above. For experimental Gitleaks runs, findings are returned in JSON with a successful scanner process status so the gate can distinguish a policy `BLOCK` from a scanner execution `ERROR`.
 
 The exact set of required reports for each configuration must match the security controls enabled in that configuration.
 
 ## 8. Limitations
 
-A release that passes the security gate is not necessarily free from vulnerabilities.
+A release that passes the security gate is not necessarily free from vulnerabilities. The experiment workflow's promotion is simulated only: it is possible only for an approved C5 run after application checks pass, and it does not deploy to any environment. Experiment branches are never publicly deployed.
 
 Detection depends on scanner coverage, rule configurations, vulnerability databases and the gate thresholds.
 
