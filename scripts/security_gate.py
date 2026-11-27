@@ -210,51 +210,96 @@ def main():
         default=None,
         help="Optional JSON file containing required scanner job statuses",
     )
+    parser.add_argument(
+        "--enabled-scanners",
+        nargs="*",
+        choices=tuple(REPORTS),
+        default=None,
+        help=(
+            "Scanners required for this run; omitted means all supported "
+            "scanners are required"
+        ),
+    )
     args = parser.parse_args()
 
     scanner_results = {}
     errors = []
     blocking_findings = []
+    enabled_scanners = (
+        set(REPORTS)
+        if args.enabled_scanners is None
+        else set(args.enabled_scanners)
+    )
+    job_statuses = None
+
+    if args.job_status_file is not None:
+        try:
+            raw_statuses = load_json(args.job_status_file)
+            if not isinstance(raw_statuses, dict):
+                raise ReportError("Job statuses must be a JSON object")
+            job_statuses = {
+                str(job_name).replace("-", "_"): status
+                for job_name, status in raw_statuses.items()
+            }
+        except ReportError as exc:
+            errors.append(f"GitHub job status validation: {exc}")
 
     for name, filename in REPORTS.items():
-        path = args.reports_dir / filename
+        if name not in enabled_scanners:
+            scanner_results[name] = {
+                "status": "NOT_RUN",
+                "findings": None,
+                "blocking_findings": None,
+            }
+            continue
 
+        scanner_errors = []
+        if args.job_status_file is not None:
+            status = (
+                None if job_statuses is None
+                else job_statuses.get(name)
+            )
+            if status is None:
+                scanner_errors.append("Missing scanner job status")
+            elif status != "success":
+                scanner_errors.append(
+                    f"Scanner job did not succeed: {status}"
+                )
+
+        path = args.reports_dir / filename
+        count = None
+        blocking = None
         try:
             report = load_json(path)
             count, blocking = evaluate_report(name, report)
+        except ReportError as exc:
+            scanner_errors.append(str(exc))
 
+        if scanner_errors:
+            scanner_results[name] = {
+                "status": "ERROR",
+                "findings": count,
+                "blocking_findings": (
+                    None if blocking is None else len(blocking)
+                ),
+            }
+            errors.extend(
+                f"{name}: {scanner_error}"
+                for scanner_error in scanner_errors
+            )
+        else:
             scanner_results[name] = {
                 "status": "OK",
                 "findings": count,
                 "blocking_findings": len(blocking),
             }
 
+        if blocking is not None:
             for finding in blocking:
                 blocking_findings.append({
                     "scanner": name,
                     **finding,
                 })
-
-        except ReportError as exc:
-            scanner_results[name] = {
-                "status": "ERROR",
-                "findings": None,
-                "blocking_findings": None,
-            }
-            errors.append(f"{name}: {exc}")
-
-    if args.job_status_file is not None:
-        try:
-            job_statuses = load_json(args.job_status_file)
-            if not isinstance(job_statuses, dict):
-                raise ReportError("Job statuses must be a JSON object")
-            for job_name, status in job_statuses.items():
-                if status != "success":
-                    errors.append(
-                        f"Required scanner job {job_name}: {status}"
-                    )
-        except ReportError as exc:
-            errors.append(f"GitHub job status validation: {exc}")
 
     if errors:
         policy_decision = "ERROR"
@@ -273,6 +318,9 @@ def main():
     decision = {
         "timestamp_utc": datetime.now(timezone.utc).isoformat(),
         "mode": args.mode,
+        "enabled_scanners": [
+            name for name in REPORTS if name in enabled_scanners
+        ],
         "policy_decision": policy_decision,
         "release_allowed": release_allowed,
         "scanner_results": scanner_results,

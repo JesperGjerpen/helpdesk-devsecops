@@ -33,7 +33,28 @@ Each variant starts from the same frozen baseline, changing one case at a time. 
 
 ## Controls and configurations
 
-C0 = no security scanners; C1 = SAST; C2 = SAST+SCA; C3 adds secret scanning; C4 adds container scanning; optional C5 adds DAST. "No security scanners" does not mean no authentication/escaping in the application.
+The manually triggered `.github/workflows/experiment.yml` workflow uses this cumulative matrix:
+
+| Configuration | Enabled controls | Gate mode |
+| --- | --- | --- |
+| C0 | Application CI only | Observe |
+| C1 | C0 + Semgrep | Observe |
+| C2 | C1 + Trivy SCA | Observe |
+| C3 | C2 + Gitleaks | Observe |
+| C4 | C3 + Trivy image scanning | Observe |
+| C5 | Same scanners as C4 | Enforce |
+
+Every configuration runs the same Django checks and tests, Docker Compose image build, migration/seed steps and health check. Disabled scanners are recorded as `NOT_RUN`; they are not required to produce reports. The experiment matrix does not run Trivy configuration scanning, which remains in the normal security workflow. C0 does not disable application security controls.
+
+### Running a branch experiment
+
+1. Push the research scenario or variant to a Git branch. Use an isolated experiment branch for intentionally vulnerable variants; do not add real credentials or vulnerable changes to `main`.
+2. In GitHub, open **Actions → C0-C5 Experiment → Run workflow** and select the branch containing the scenario. The workflow dispatches against that branch's current commit; the resulting `experiment-record` artifact includes its actual SHA.
+3. Choose C0–C5 and enter the scenario ID used by the research dataset. Review the `experiment-record`, `experiment-gate-decision`, and enabled scanner report artifacts.
+
+The workflow only performs a simulated promotion, and only after C5 returns `ALLOW` and the application checks pass. It has no deployment step or deployment credentials; experiment branches are never deployed publicly. C0–C4 record policy outcomes in observe mode without enforcing vulnerability thresholds. Scanner execution failures or incomplete evidence remain errors in every configuration. Gitleaks returns a successful process status for findings in this experiment workflow so that the unchanged JSON report can be evaluated as a policy `BLOCK`, rather than being confused with a scanner execution failure.
+
+The run record captures the commit SHA, scenario ID, configuration, per-scanner status, policy and release decisions, GitHub run identifiers, and per-job timing evidence. Scanner JSON reports are uploaded independently of the gate decision and remain available when a C5 promotion is blocked.
 
 The brief's cumulative configurations measure incremental combined coverage. For RQ2/RQ3, also attribute findings to individual tools; standalone runs are useful where interactions or early pipeline exits change coverage. Deduplicate vulnerability instances by your ground-truth ID, not merely tool finding count.
 

@@ -1,0 +1,750 @@
+name: C0-C5 Experiment
+
+on:
+  workflow_dispatch:
+    inputs:
+      configuration:
+        description: Experiment configuration
+        required: true
+        type: choice
+        default: C0
+        options:
+          - C0
+          - C1
+          - C2
+          - C3
+          - C4
+          - C5
+      scenario_id:
+        description: Research scenario or variant identifier
+        required: true
+        type: string
+        default: SCN-BASELINE
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    name: Application checks and tests
+    runs-on: ubuntu-latest
+    outputs:
+      started_at: ${{ steps.timing-end.outputs.started_at }}
+      finished_at: ${{ steps.timing-end.outputs.finished_at }}
+      duration_seconds: ${{ steps.timing-end.outputs.duration_seconds }}
+    steps:
+      - name: Record job start
+        id: timing-start
+        run: |
+          echo "started_at=$(date -u +%FT%TZ)" >> "$GITHUB_OUTPUT"
+          echo "started_epoch=$(date +%s)" >> "$GITHUB_OUTPUT"
+
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: python -m pip install -r requirements.txt
+
+      - name: Generate local test environment
+        run: python scripts/setup_env.py
+
+      - name: Run Django check
+        run: python manage.py check
+
+      - name: Run deployment check
+        run: python manage.py check --deploy --fail-level WARNING
+        env:
+          DJANGO_SECRET_KEY: ci-check-deploy-secret-key-with-sufficient-length-and-entropy-for-deploy-check-only
+          DJANGO_DEBUG: "false"
+          DJANGO_ALLOWED_HOSTS: localhost,127.0.0.1,example.com
+          DJANGO_HTTPS: "true"
+          DJANGO_SECURE_SSL_REDIRECT: "true"
+          DJANGO_SECURE_HSTS_SECONDS: "3600"
+          DJANGO_SECURE_HSTS_INCLUDE_SUBDOMAINS: "true"
+          DJANGO_SECURE_HSTS_PRELOAD: "true"
+
+      - name: Check migrations
+        run: python manage.py makemigrations --check --dry-run
+
+      - name: Run Django tests
+        run: python manage.py test --verbosity 2
+
+      - name: Record job end
+        id: timing-end
+        if: always()
+        env:
+          STARTED_AT: ${{ steps.timing-start.outputs.started_at }}
+          STARTED_EPOCH: ${{ steps.timing-start.outputs.started_epoch }}
+        run: |
+          finished_at="$(date -u +%FT%TZ)"
+          duration_seconds="$(( $(date +%s) - STARTED_EPOCH ))"
+          echo "started_at=$STARTED_AT" >> "$GITHUB_OUTPUT"
+          echo "finished_at=$finished_at" >> "$GITHUB_OUTPUT"
+          echo "duration_seconds=$duration_seconds" >> "$GITHUB_OUTPUT"
+
+  container:
+    name: Application image build and health check
+    needs: tests
+    runs-on: ubuntu-latest
+    outputs:
+      started_at: ${{ steps.timing-end.outputs.started_at }}
+      finished_at: ${{ steps.timing-end.outputs.finished_at }}
+      duration_seconds: ${{ steps.timing-end.outputs.duration_seconds }}
+    steps:
+      - name: Record job start
+        id: timing-start
+        run: |
+          echo "started_at=$(date -u +%FT%TZ)" >> "$GITHUB_OUTPUT"
+          echo "started_epoch=$(date +%s)" >> "$GITHUB_OUTPUT"
+
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Generate local test environment
+        run: python scripts/setup_env.py
+
+      - name: Build Docker image
+        run: docker compose build
+
+      - name: Run migrations
+        run: docker compose run --rm web python manage.py migrate --noinput
+
+      - name: Seed demo data
+        run: docker compose run --rm web python manage.py seed_demo
+
+      - name: Start stack and wait
+        run: docker compose up -d --wait --wait-timeout 60
+
+      - name: Probe health endpoint
+        run: curl --fail http://127.0.0.1:8000/healthz/
+
+      - name: Show logs on failure
+        if: failure()
+        run: docker compose logs
+
+      - name: Tear down stack
+        if: always()
+        run: docker compose down -v
+
+      - name: Record job end
+        id: timing-end
+        if: always()
+        env:
+          STARTED_AT: ${{ steps.timing-start.outputs.started_at }}
+          STARTED_EPOCH: ${{ steps.timing-start.outputs.started_epoch }}
+        run: |
+          finished_at="$(date -u +%FT%TZ)"
+          duration_seconds="$(( $(date +%s) - STARTED_EPOCH ))"
+          echo "started_at=$STARTED_AT" >> "$GITHUB_OUTPUT"
+          echo "finished_at=$finished_at" >> "$GITHUB_OUTPUT"
+          echo "duration_seconds=$duration_seconds" >> "$GITHUB_OUTPUT"
+
+  semgrep:
+    name: Semgrep SAST
+    if: contains(fromJSON('["C1","C2","C3","C4","C5"]'), inputs.configuration)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      started_at: ${{ steps.timing-end.outputs.started_at }}
+      finished_at: ${{ steps.timing-end.outputs.finished_at }}
+      duration_seconds: ${{ steps.timing-end.outputs.duration_seconds }}
+    steps:
+      - name: Record job start
+        id: timing-start
+        run: |
+          echo "started_at=$(date -u +%FT%TZ)" >> "$GITHUB_OUTPUT"
+          echo "started_epoch=$(date +%s)" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Semgrep
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install semgrep==1.181.0
+          semgrep --version
+
+      - name: Run Semgrep security scan
+        run: |
+          semgrep scan \
+            --config p/python \
+            --config p/django \
+            --config p/security-audit \
+            --metrics=off \
+            --strict \
+            --json \
+            --output semgrep-results.json \
+            .
+
+      - name: Upload Semgrep report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: semgrep-results
+          path: semgrep-results.json
+          if-no-files-found: warn
+          retention-days: 30
+
+      - name: Record job end
+        id: timing-end
+        if: always()
+        env:
+          STARTED_AT: ${{ steps.timing-start.outputs.started_at }}
+          STARTED_EPOCH: ${{ steps.timing-start.outputs.started_epoch }}
+        run: |
+          finished_at="$(date -u +%FT%TZ)"
+          duration_seconds="$(( $(date +%s) - STARTED_EPOCH ))"
+          echo "started_at=$STARTED_AT" >> "$GITHUB_OUTPUT"
+          echo "finished_at=$finished_at" >> "$GITHUB_OUTPUT"
+          echo "duration_seconds=$duration_seconds" >> "$GITHUB_OUTPUT"
+
+  trivy-sca:
+    name: Trivy SCA
+    if: contains(fromJSON('["C2","C3","C4","C5"]'), inputs.configuration)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      started_at: ${{ steps.timing-end.outputs.started_at }}
+      finished_at: ${{ steps.timing-end.outputs.finished_at }}
+      duration_seconds: ${{ steps.timing-end.outputs.duration_seconds }}
+    steps:
+      - name: Record job start
+        id: timing-start
+        run: |
+          echo "started_at=$(date -u +%FT%TZ)" >> "$GITHUB_OUTPUT"
+          echo "started_epoch=$(date +%s)" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Scan Python dependencies with Trivy
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          scan-type: fs
+          scan-ref: .
+          scanners: vuln
+          vuln-type: library
+          format: json
+          output: trivy-sca-results.json
+          exit-code: '0'
+          version: v0.76.1
+
+      - name: Upload Trivy SCA report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: trivy-sca-results
+          path: trivy-sca-results.json
+          if-no-files-found: warn
+          retention-days: 30
+
+      - name: Record job end
+        id: timing-end
+        if: always()
+        env:
+          STARTED_AT: ${{ steps.timing-start.outputs.started_at }}
+          STARTED_EPOCH: ${{ steps.timing-start.outputs.started_epoch }}
+        run: |
+          finished_at="$(date -u +%FT%TZ)"
+          duration_seconds="$(( $(date +%s) - STARTED_EPOCH ))"
+          echo "started_at=$STARTED_AT" >> "$GITHUB_OUTPUT"
+          echo "finished_at=$finished_at" >> "$GITHUB_OUTPUT"
+          echo "duration_seconds=$duration_seconds" >> "$GITHUB_OUTPUT"
+
+  gitleaks:
+    name: Gitleaks Secret Scanning
+    if: contains(fromJSON('["C3","C4","C5"]'), inputs.configuration)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      started_at: ${{ steps.timing-end.outputs.started_at }}
+      finished_at: ${{ steps.timing-end.outputs.finished_at }}
+      duration_seconds: ${{ steps.timing-end.outputs.duration_seconds }}
+    steps:
+      - name: Record job start
+        id: timing-start
+        run: |
+          echo "started_at=$(date -u +%FT%TZ)" >> "$GITHUB_OUTPUT"
+          echo "started_epoch=$(date +%s)" >> "$GITHUB_OUTPUT"
+
+      - name: Check out repository with full history
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install Gitleaks
+        env:
+          GITLEAKS_VERSION: "8.24.3"
+        run: |
+          set -euo pipefail
+          archive="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          checksums="gitleaks_${GITLEAKS_VERSION}_checksums.txt"
+          release="https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}"
+
+          mkdir -p "$RUNNER_TEMP/gitleaks"
+          cd "$RUNNER_TEMP/gitleaks"
+
+          curl --fail --silent --show-error --location \
+            "$release/$archive" --output "$archive"
+          curl --fail --silent --show-error --location \
+            "$release/$checksums" --output "$checksums"
+
+          grep -F " $archive" "$checksums" | sha256sum --check -
+          tar -xzf "$archive" gitleaks
+          sudo install -m 0755 gitleaks /usr/local/bin/gitleaks
+          gitleaks version
+
+      - name: Scan Git history for secrets
+        run: |
+          gitleaks git . \
+            --redact \
+            --verbose \
+            --report-format json \
+            --report-path "gitleaks-results.json" \
+            --exit-code 0
+
+      - name: Ensure empty Gitleaks report exists
+        if: success()
+        run: |
+          if [ ! -f "gitleaks-results.json" ]; then
+            printf '[]\n' > "gitleaks-results.json"
+          fi
+
+      - name: Upload Gitleaks report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gitleaks-results
+          path: gitleaks-results.json
+          retention-days: 30
+          if-no-files-found: warn
+
+      - name: Record job end
+        id: timing-end
+        if: always()
+        env:
+          STARTED_AT: ${{ steps.timing-start.outputs.started_at }}
+          STARTED_EPOCH: ${{ steps.timing-start.outputs.started_epoch }}
+        run: |
+          finished_at="$(date -u +%FT%TZ)"
+          duration_seconds="$(( $(date +%s) - STARTED_EPOCH ))"
+          echo "started_at=$STARTED_AT" >> "$GITHUB_OUTPUT"
+          echo "finished_at=$finished_at" >> "$GITHUB_OUTPUT"
+          echo "duration_seconds=$duration_seconds" >> "$GITHUB_OUTPUT"
+
+  trivy_image:
+    name: Trivy Container Image Scan
+    if: contains(fromJSON('["C4","C5"]'), inputs.configuration)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    outputs:
+      started_at: ${{ steps.timing-end.outputs.started_at }}
+      finished_at: ${{ steps.timing-end.outputs.finished_at }}
+      duration_seconds: ${{ steps.timing-end.outputs.duration_seconds }}
+    steps:
+      - name: Record job start
+        id: timing-start
+        run: |
+          echo "started_at=$(date -u +%FT%TZ)" >> "$GITHUB_OUTPUT"
+          echo "started_epoch=$(date +%s)" >> "$GITHUB_OUTPUT"
+
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Build application image
+        run: |
+          docker build \
+            --tag helpdesk-scan:${{ github.sha }} \
+            .
+
+      - name: Scan image for vulnerable packages
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          version: 'v0.76.1'
+          scan-type: 'image'
+          image-ref: 'helpdesk-scan:${{ github.sha }}'
+          scanners: 'vuln'
+          vuln-type: 'os,library'
+          severity: 'UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL'
+          ignore-unfixed: false
+          format: 'json'
+          output: 'trivy-image-results.json'
+          exit-code: '0'
+
+      - name: Upload image scan report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: trivy-image-results
+          path: trivy-image-results.json
+          retention-days: 30
+          if-no-files-found: warn
+
+      - name: Record job end
+        id: timing-end
+        if: always()
+        env:
+          STARTED_AT: ${{ steps.timing-start.outputs.started_at }}
+          STARTED_EPOCH: ${{ steps.timing-start.outputs.started_epoch }}
+        run: |
+          finished_at="$(date -u +%FT%TZ)"
+          duration_seconds="$(( $(date +%s) - STARTED_EPOCH ))"
+          echo "started_at=$STARTED_AT" >> "$GITHUB_OUTPUT"
+          echo "finished_at=$finished_at" >> "$GITHUB_OUTPUT"
+          echo "duration_seconds=$duration_seconds" >> "$GITHUB_OUTPUT"
+
+  security-gate:
+    name: Experimental Security Gate
+    needs:
+      - tests
+      - container
+      - semgrep
+      - trivy-sca
+      - gitleaks
+      - trivy_image
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      release_allowed: ${{ steps.decision.outputs.release_allowed }}
+      policy_decision: ${{ steps.decision.outputs.policy_decision }}
+      started_at: ${{ steps.timing-end.outputs.started_at }}
+      finished_at: ${{ steps.timing-end.outputs.finished_at }}
+      duration_seconds: ${{ steps.timing-end.outputs.duration_seconds }}
+    steps:
+      - name: Record job start
+        id: timing-start
+        run: |
+          echo "started_at=$(date -u +%FT%TZ)" >> "$GITHUB_OUTPUT"
+          echo "started_epoch=$(date +%s)" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Download scanner artifacts
+        if: always()
+        uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          path: reports
+          merge-multiple: true
+
+      - name: Record scanner job statuses
+        env:
+          NEEDS_JSON: ${{ toJSON(needs) }}
+          CONFIGURATION: ${{ inputs.configuration }}
+        run: |
+          python - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          configuration = os.environ["CONFIGURATION"]
+          needs = json.loads(os.environ["NEEDS_JSON"])
+          selected = {
+              "C0": [],
+              "C1": ["semgrep"],
+              "C2": ["semgrep", "trivy_sca"],
+              "C3": ["semgrep", "trivy_sca", "gitleaks"],
+              "C4": ["semgrep", "trivy_sca", "gitleaks", "trivy_image"],
+              "C5": ["semgrep", "trivy_sca", "gitleaks", "trivy_image"],
+          }[configuration]
+          jobs = {
+              "semgrep": "semgrep",
+              "trivy_sca": "trivy-sca",
+              "gitleaks": "gitleaks",
+              "trivy_image": "trivy_image",
+          }
+          statuses = {
+              scanner: (
+                  needs[job]["result"] if scanner in selected else "not_run"
+              )
+              for scanner, job in jobs.items()
+          }
+          Path("scanner-job-statuses.json").write_text(
+              json.dumps(statuses, indent=2),
+              encoding="utf-8",
+          )
+          print("Scanner job statuses:", statuses)
+          PY
+
+      - name: Evaluate security gate
+        id: evaluate
+        continue-on-error: true
+        env:
+          CONFIGURATION: ${{ inputs.configuration }}
+          GATE_MODE: ${{ inputs.configuration == 'C5' && 'enforce' || 'observe' }}
+        run: |
+          case "$CONFIGURATION" in
+            C0) scanners=() ;;
+            C1) scanners=(semgrep) ;;
+            C2) scanners=(semgrep trivy_sca) ;;
+            C3) scanners=(semgrep trivy_sca gitleaks) ;;
+            C4|C5) scanners=(semgrep trivy_sca gitleaks trivy_image) ;;
+            *) echo "Unsupported configuration: $CONFIGURATION" >&2; exit 2 ;;
+          esac
+
+          python scripts/security_gate.py \
+            --reports-dir reports \
+            --job-status-file scanner-job-statuses.json \
+            --mode "$GATE_MODE" \
+            --output gate-decision.json \
+            --enabled-scanners "${scanners[@]}"
+
+      - name: Publish gate decision
+        id: decision
+        if: always()
+        run: |
+          python - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          path = Path("gate-decision.json")
+          if path.is_file():
+              data = json.loads(path.read_text(encoding="utf-8"))
+          else:
+              data = {
+                  "policy_decision": "ERROR",
+                  "release_allowed": False,
+                  "scanner_results": {},
+                  "errors": ["Gate script did not produce a decision"],
+              }
+              path.write_text(json.dumps(data, indent=2), encoding="utf-8")
+
+          decision = data["policy_decision"]
+          allowed = bool(data["release_allowed"])
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as file:
+              file.write(f"policy_decision={decision}\n")
+              file.write(f"release_allowed={str(allowed).lower()}\n")
+          print(f"Security policy decision: {decision}")
+          print(f"Release allowed: {allowed}")
+          PY
+
+      - name: Upload gate decision
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: experiment-gate-decision
+          path: |
+            gate-decision.json
+            scanner-job-statuses.json
+          if-no-files-found: warn
+          retention-days: 30
+
+      - name: Enforce gate errors and C5 decision
+        if: always()
+        env:
+          CONFIGURATION: ${{ inputs.configuration }}
+        run: |
+          python - <<'PY'
+          import json
+          import os
+          import sys
+
+          with open("gate-decision.json", encoding="utf-8") as file:
+              decision = json.load(file)
+          result = decision["policy_decision"]
+          if result == "ERROR":
+              print("Required security evidence is incomplete or invalid.")
+              sys.exit(1)
+          if os.environ["CONFIGURATION"] == "C5" and result != "ALLOW":
+              print("C5 enforcement blocked the simulated promotion.")
+              sys.exit(1)
+          print("Gate outcome:", result)
+          PY
+
+      - name: Record job end
+        id: timing-end
+        if: always()
+        env:
+          STARTED_AT: ${{ steps.timing-start.outputs.started_at }}
+          STARTED_EPOCH: ${{ steps.timing-start.outputs.started_epoch }}
+        run: |
+          finished_at="$(date -u +%FT%TZ)"
+          duration_seconds="$(( $(date +%s) - STARTED_EPOCH ))"
+          echo "started_at=$STARTED_AT" >> "$GITHUB_OUTPUT"
+          echo "finished_at=$finished_at" >> "$GITHUB_OUTPUT"
+          echo "duration_seconds=$duration_seconds" >> "$GITHUB_OUTPUT"
+
+  simulated-release-promotion:
+    name: Simulated Release Promotion
+    needs:
+      - tests
+      - container
+      - security-gate
+    if: >-
+      ${{
+        inputs.configuration == 'C5' &&
+        needs.tests.result == 'success' &&
+        needs.container.result == 'success' &&
+        needs.security-gate.result == 'success' &&
+        needs.security-gate.outputs.policy_decision == 'ALLOW' &&
+        needs.security-gate.outputs.release_allowed == 'true'
+      }}
+    runs-on: ubuntu-24.04
+    outputs:
+      started_at: ${{ steps.timing-end.outputs.started_at }}
+      finished_at: ${{ steps.timing-end.outputs.finished_at }}
+      duration_seconds: ${{ steps.timing-end.outputs.duration_seconds }}
+    steps:
+      - name: Record job start
+        id: timing-start
+        run: |
+          echo "started_at=$(date -u +%FT%TZ)" >> "$GITHUB_OUTPUT"
+          echo "started_epoch=$(date +%s)" >> "$GITHUB_OUTPUT"
+
+      - name: Mark simulated release promotion
+        run: |
+          echo "SIMULATED ONLY: C5 approved this release candidate."
+          echo "No deployment or public release is performed by this workflow."
+
+      - name: Record job end
+        id: timing-end
+        if: always()
+        env:
+          STARTED_AT: ${{ steps.timing-start.outputs.started_at }}
+          STARTED_EPOCH: ${{ steps.timing-start.outputs.started_epoch }}
+        run: |
+          finished_at="$(date -u +%FT%TZ)"
+          duration_seconds="$(( $(date +%s) - STARTED_EPOCH ))"
+          echo "started_at=$STARTED_AT" >> "$GITHUB_OUTPUT"
+          echo "finished_at=$finished_at" >> "$GITHUB_OUTPUT"
+          echo "duration_seconds=$duration_seconds" >> "$GITHUB_OUTPUT"
+
+  experiment-record:
+    name: Save experiment record
+    needs:
+      - tests
+      - container
+      - semgrep
+      - trivy-sca
+      - gitleaks
+      - trivy_image
+      - security-gate
+      - simulated-release-promotion
+    if: always()
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Record job start
+        id: timing-start
+        run: |
+          echo "started_at=$(date -u +%FT%TZ)" >> "$GITHUB_OUTPUT"
+          echo "started_epoch=$(date +%s)" >> "$GITHUB_OUTPUT"
+
+      - name: Download run artifacts
+        if: always()
+        uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          path: experiment-artifacts
+          merge-multiple: true
+
+      - name: Write experiment record
+        env:
+          COMMIT_SHA: ${{ github.sha }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+          CONFIGURATION: ${{ inputs.configuration }}
+          SCENARIO_ID: ${{ inputs.scenario_id }}
+          NEEDS_JSON: ${{ toJSON(needs) }}
+          RECORD_STARTED_AT: ${{ steps.timing-start.outputs.started_at }}
+          RECORD_STARTED_EPOCH: ${{ steps.timing-start.outputs.started_epoch }}
+        run: |
+          python - <<'PY'
+          import json
+          import os
+          from datetime import datetime, timezone
+          from pathlib import Path
+
+          needs = json.loads(os.environ["NEEDS_JSON"])
+          artifact_dir = Path("experiment-artifacts")
+          gate_path = artifact_dir / "gate-decision.json"
+          if gate_path.is_file():
+              gate = json.loads(gate_path.read_text(encoding="utf-8"))
+          else:
+              gate = {"policy_decision": "ERROR", "scanner_results": {}}
+
+          configuration = os.environ["CONFIGURATION"]
+          decision = gate.get("policy_decision", "ERROR")
+          jobs = {}
+          for name, details in needs.items():
+              outputs = details.get("outputs", {})
+              jobs[name] = {
+                  "result": details.get("result"),
+                  "started_at": outputs.get("started_at"),
+                  "finished_at": outputs.get("finished_at"),
+                  "duration_seconds": outputs.get("duration_seconds"),
+              }
+
+          release_decision = "NOT_ELIGIBLE"
+          if configuration == "C5":
+              if decision == "ERROR":
+                  release_decision = "ERROR"
+              elif decision == "BLOCK":
+                  release_decision = "BLOCKED"
+              elif (
+                  decision == "ALLOW"
+                  and needs["tests"]["result"] == "success"
+                  and needs["container"]["result"] == "success"
+                  and needs["simulated-release-promotion"]["result"] == "success"
+              ):
+                  release_decision = "SIMULATED_PROMOTED"
+              else:
+                  release_decision = "NOT_APPROVED"
+
+          started_epoch = int(os.environ["RECORD_STARTED_EPOCH"])
+          finished_at = datetime.now(timezone.utc)
+          record = {
+              "commit_sha": os.environ["COMMIT_SHA"],
+              "scenario_id": os.environ["SCENARIO_ID"],
+              "configuration": configuration,
+              "github_run_id": os.environ["RUN_ID"],
+              "github_run_attempt": os.environ["RUN_ATTEMPT"],
+              "scanner_status": {
+                  name: details.get("status")
+                  for name, details in gate.get("scanner_results", {}).items()
+              },
+              "policy_decision": decision,
+              "release_decision": release_decision,
+              "job_timing": jobs,
+              "record_timing": {
+                  "started_at": os.environ["RECORD_STARTED_AT"],
+                  "finished_at": finished_at.isoformat(),
+                  "duration_seconds": int(finished_at.timestamp()) - started_epoch,
+              },
+          }
+          Path("experiment-record.json").write_text(
+              json.dumps(record, indent=2),
+              encoding="utf-8",
+          )
+          print(json.dumps(record, indent=2))
+          PY
+
+      - name: Upload experiment record
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: experiment-record
+          path: experiment-record.json
+          if-no-files-found: error
+          retention-days: 30
