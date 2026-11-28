@@ -1,0 +1,5 @@
+{% extends "base.html" %}{% block content %}<h1>#{{ ticket.pk }} — {{ ticket.title }}</h1>
+<p>Owner: {{ ticket.owner.username }} · Status: {{ ticket.get_status_display }}</p><div class="text">{{ ticket.description }}</div>
+{% if user.is_staff %}<h2>Change status</h2><form method="post" action="{% url 'status_change' ticket.pk %}">{% csrf_token %}{{ status_form.as_p }}<button>Save status</button></form>{% endif %}
+<h2>Comments</h2>{% for comment in comments %}<div class="comment"><strong>{{ comment.author.username }}</strong> · {{ comment.created_at }}<div class="text">{{ comment.text|safe }}</div></div>{% empty %}<p>No comments yet.</p>{% endfor %}
+<h2>Add a comment</h2><form method="post" action="{% url 'comment_create' ticket.pk %}">{% csrf_token %}{{ comment_form.as_p }}<button>Add comment</button></form>{% endblock %}
