@@ -1,0 +1,24 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: helpdesk-lab
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: helpdesk-lab
+  template:
+    metadata:
+      labels:
+        app: helpdesk-lab
+    spec:
+      containers:
+        - name: web
+          image: helpdesk-lab:latest
+          securityContext:
+            privileged: true
+            runAsUser: 0
+            runAsNonRoot: false
+            allowPrivilegeEscalation: true
+            capabilities:
+              add: ["SYS_ADMIN", "NET_ADMIN", "SYS_PTRACE"]
