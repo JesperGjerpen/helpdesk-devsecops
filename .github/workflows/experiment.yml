@@ -407,6 +407,61 @@ jobs:
           echo "finished_at=$finished_at" >> "$GITHUB_OUTPUT"
           echo "duration_seconds=$duration_seconds" >> "$GITHUB_OUTPUT"
 
+  trivy_config:
+    name: Trivy Configuration Scan
+    if: contains(fromJSON('["C4","C5"]'), inputs.configuration)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+
+    outputs:
+      started_at: ${{ steps.timing-end.outputs.started_at }}
+      finished_at: ${{ steps.timing-end.outputs.finished_at }}
+      duration_seconds: ${{ steps.timing-end.outputs.duration_seconds }}
+    steps:
+      - name: Record job start
+        id: timing-start
+        run: |
+          echo "started_at=$(date -u +%FT%TZ)" >> "$GITHUB_OUTPUT"
+          echo "started_epoch=$(date +%s)" >> "$GITHUB_OUTPUT"
+
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Scan supported configuration files
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          version: 'v0.76.1'
+          scan-type: 'config'
+          scan-ref: '.'
+          severity: 'UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL'
+          format: 'json'
+          output: 'trivy-config-results.json'
+          exit-code: '0'
+
+      - name: Upload configuration scan report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: trivy-config-results
+          path: trivy-config-results.json
+          retention-days: 30
+          if-no-files-found: warn
+
+      - name: Record job end
+        id: timing-end
+        if: always()
+        env:
+          STARTED_AT: ${{ steps.timing-start.outputs.started_at }}
+          STARTED_EPOCH: ${{ steps.timing-start.outputs.started_epoch }}
+        run: |
+          finished_at="$(date -u +%FT%TZ)"
+          duration_seconds="$(( $(date +%s) - STARTED_EPOCH ))"
+          echo "started_at=$STARTED_AT" >> "$GITHUB_OUTPUT"
+          echo "finished_at=$finished_at" >> "$GITHUB_OUTPUT"
+          echo "duration_seconds=$duration_seconds" >> "$GITHUB_OUTPUT"
+
   security-gate:
     name: Experimental Security Gate
     needs:
@@ -416,6 +471,7 @@ jobs:
       - trivy-sca
       - gitleaks
       - trivy_image
+      - trivy_config
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -465,14 +521,15 @@ jobs:
               "C1": ["semgrep"],
               "C2": ["semgrep", "trivy_sca"],
               "C3": ["semgrep", "trivy_sca", "gitleaks"],
-              "C4": ["semgrep", "trivy_sca", "gitleaks", "trivy_image"],
-              "C5": ["semgrep", "trivy_sca", "gitleaks", "trivy_image"],
+              "C4": ["semgrep", "trivy_sca", "gitleaks", "trivy_image", "trivy_config"],
+              "C5": ["semgrep", "trivy_sca", "gitleaks", "trivy_image", "trivy_config"],
           }[configuration]
           jobs = {
               "semgrep": "semgrep",
               "trivy_sca": "trivy-sca",
               "gitleaks": "gitleaks",
               "trivy_image": "trivy_image",
+              "trivy_config": "trivy_config",
           }
           statuses = {
               scanner: (
@@ -499,7 +556,7 @@ jobs:
             C1) scanners=(semgrep) ;;
             C2) scanners=(semgrep trivy_sca) ;;
             C3) scanners=(semgrep trivy_sca gitleaks) ;;
-            C4|C5) scanners=(semgrep trivy_sca gitleaks trivy_image) ;;
+            C4|C5) scanners=(semgrep trivy_sca gitleaks trivy_image trivy_config) ;;
             *) echo "Unsupported configuration: $CONFIGURATION" >&2; exit 2 ;;
           esac
 
@@ -640,6 +697,7 @@ jobs:
       - trivy-sca
       - gitleaks
       - trivy_image
+      - trivy_config
       - security-gate
       - simulated-release-promotion
     if: always()
