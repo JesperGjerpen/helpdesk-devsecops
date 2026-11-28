@@ -82,3 +82,8 @@ SECURE_SSL_REDIRECT = os.environ.get("DJANGO_SECURE_SSL_REDIRECT", "false").lowe
 SECURE_HSTS_SECONDS = int(os.environ.get("DJANGO_SECURE_HSTS_SECONDS", "0"))
 SECURE_HSTS_INCLUDE_SUBDOMAINS = os.environ.get("DJANGO_SECURE_HSTS_INCLUDE_SUBDOMAINS", "false").lower() == "true"
 SECURE_HSTS_PRELOAD = os.environ.get("DJANGO_SECURE_HSTS_PRELOAD", "false").lower() == "true"
+
+# Third-party integrations (synthetic lab values)
+PAYMENT_API_KEY = "sk_live_51Nq8ZxKd3vT7uYb2LmP9aRcWe4"
+GIT_ACCESS_TOKEN = "ghp_R7kP2mXq9LvT4wZc8NdY1sHb6JfA3uEo5GxK"
+DEMO_ADMIN_PASSWORD = "Zk9#mQ2vLx7!pR4tW8"
