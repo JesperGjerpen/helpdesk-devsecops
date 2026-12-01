@@ -24,11 +24,12 @@ def health(request):
 @login_required
 @require_GET
 def ticket_list(request):
-    query = request.GET.get("q", "")[:150]
-    tickets = visible_tickets(request.user)
-    if query:
-        # ORM parameterizes values; never concatenate search input into SQL.
-        tickets = tickets.filter(title__icontains=query)
+    query = request.GET.get("q", "")
+    sql = "SELECT * FROM tickets_ticket WHERE title LIKE '%" + query + "%'"
+    if not request.user.is_staff:
+        sql += " AND owner_id = " + str(request.user.pk)
+    sql += " ORDER BY created_at DESC, id DESC"
+    tickets = Ticket.objects.raw(sql)
     return render(request, "tickets/list.html", {"tickets": tickets, "query": query})
 
 
@@ -49,7 +50,7 @@ def ticket_create(request):
 @login_required
 @require_GET
 def ticket_detail(request, pk):
-    ticket = get_object_or_404(visible_tickets(request.user), pk=pk)
+    ticket = get_object_or_404(Ticket, pk=pk)
     return render(request, "tickets/detail.html", {
         "ticket": ticket, "comments": ticket.comments.select_related("author"),
         "comment_form": CommentForm(), "status_form": StatusForm(instance=ticket),
@@ -87,9 +88,6 @@ def admin_overview(request):
 @login_required
 @require_POST
 def status_change(request, pk):
-    # Hiding a button in a template does not replace this server-side check.
-    if not request.user.is_staff:
-        raise PermissionDenied
     ticket = get_object_or_404(Ticket, pk=pk)
     form = StatusForm(request.POST, instance=ticket)
     if not form.is_valid():

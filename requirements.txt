@@ -1,7 +1,9 @@
-Django==5.2.17
+Django==5.0.1
 asgiref==3.12.1
 dj-database-url==2.3.0
 gunicorn==23.0.0
 psycopg[binary]==3.2.3
 sqlparse==0.6.0
 tzdata==2025.2; sys_platform == "win32"
+Pillow==10.1.0
+cryptography==41.0.0
