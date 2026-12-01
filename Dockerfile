@@ -9,7 +9,7 @@ RUN apt-get update \
     && apt-get upgrade -y \
     && rm -rf /var/lib/apt/lists/*
 
-RUN python -m pip install --no-cache-dir --upgrade pip
+RUN python -m pip install --no-cache-dir --upgrade pip setuptools
 
 RUN groupadd --gid 10001 app && useradd --uid 10001 --gid app --no-create-home app
 
