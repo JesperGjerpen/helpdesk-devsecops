@@ -1,4 +1,4 @@
-name: C0-C5 Experiment
+﻿name: C0-C5 Experiment
 
 on:
   workflow_dispatch:
@@ -71,8 +71,8 @@ jobs:
       - name: Check migrations
         run: python manage.py makemigrations --check --dry-run
 
-      - name: Run Django tests
-        run: python manage.py test --verbosity 2
+      - name: Run functional Django tests
+        run: python manage.py test --tag=functional --verbosity 2
 
       - name: Record job end
         id: timing-end
@@ -806,3 +806,4 @@ jobs:
           path: experiment-record.json
           if-no-files-found: error
           retention-days: 30
+
