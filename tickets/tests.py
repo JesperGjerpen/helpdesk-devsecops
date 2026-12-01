@@ -3,7 +3,7 @@ import runpy
 from pathlib import Path
 from unittest.mock import patch
 from django.contrib.auth import get_user_model
-from django.test import Client, TestCase
+from django.test import Client, TestCase, tag
 from django.urls import reverse
 from .models import Comment, Ticket
 
@@ -35,6 +35,7 @@ class AccessControlTests(TestCase):
         self.assertContains(response, "Alice private")
         self.assertNotContains(response, "Bob private")
 
+    @tag("functional")
     def test_owner_can_read_ticket(self):
         self.login(self.alice)
         self.assertContains(self.client.get(reverse("ticket_detail", args=[self.ticket.pk])), "Private content")
@@ -53,6 +54,7 @@ class AccessControlTests(TestCase):
         self.assertEqual(ticket.owner, self.alice)
         self.assertEqual(ticket.status, Ticket.Status.OPEN)
 
+    @tag("functional")
     def test_empty_ticket_rejected(self):
         self.login(self.alice)
         self.client.post(reverse("ticket_create"), {"title": "", "description": ""})
@@ -73,6 +75,7 @@ class AccessControlTests(TestCase):
         self.assertEqual(response.status_code, 404)
         self.assertFalse(Comment.objects.exists())
 
+    @tag("functional")
     def test_empty_comment_rejected(self):
         self.login(self.alice)
         response = self.client.post(reverse("comment_create", args=[self.ticket.pk]), {"text": ""})
@@ -90,6 +93,7 @@ class AccessControlTests(TestCase):
         self.ticket.refresh_from_db()
         self.assertEqual(self.ticket.status, Ticket.Status.OPEN)
 
+    @tag("functional")
     def test_admin_can_view_both_tickets_and_controls(self):
         self.login(self.admin)
         response = self.client.get(reverse("admin_overview"))
@@ -98,17 +102,20 @@ class AccessControlTests(TestCase):
         self.assertContains(response, '<option value="in_progress"')
         self.assertEqual(self.client.get(reverse("ticket_detail", args=[self.other.pk])).status_code, 200)
 
+    @tag("functional")
     def test_admin_can_comment_on_any_ticket(self):
         self.login(self.admin)
         self.client.post(reverse("comment_create", args=[self.ticket.pk]), {"text": "Support reply"})
         self.assertEqual(Comment.objects.get().author, self.admin)
 
+    @tag("functional")
     def test_admin_can_change_status(self):
         self.login(self.admin)
         self.assertEqual(self.client.post(reverse("status_change", args=[self.ticket.pk]), {"status": "closed"}).status_code, 302)
         self.ticket.refresh_from_db()
         self.assertEqual(self.ticket.status, Ticket.Status.CLOSED)
 
+    @tag("functional")
     def test_invalid_status_rejected(self):
         self.login(self.admin)
         self.assertEqual(self.client.post(reverse("status_change", args=[self.ticket.pk]), {"status": "made_up"}).status_code, 400)
@@ -159,9 +166,11 @@ class AccessControlTests(TestCase):
         self.assertEqual(response.status_code, 302)
         self.assertTrue(Ticket.objects.filter(title="CSRF valid").exists())
 
+    @tag("functional")
     def test_health(self):
         self.assertEqual(self.client.get(reverse("health")).json(), {"status": "ok"})
 
+    @tag("functional")
     def test_password_login_and_post_logout(self):
         self.alice.set_password("temporary-test-password-not-a-real-secret")
         self.alice.save()
@@ -178,6 +187,7 @@ class SettingsConfigurationTests(TestCase):
         with patch.dict(os.environ, env_overrides, clear=False):
             return runpy.run_path(str(self.settings_path))
 
+    @tag("functional")
     def test_database_defaults_to_sqlite_when_database_url_missing(self):
         settings_module = self.load_settings({
             "DJANGO_SECRET_KEY": "unit-test-secret-key",
