@@ -7,8 +7,8 @@ Validated in an isolated Docker Compose project, `zap-linux-runner-20261203`, us
 - Confirmed Docker Engine is Linux-based and Docker Compose is available.
 - Pulled the pinned `zaproxy/zap-stable` image and ran ZAP 2.16.1 by its configured immutable digest.
 - Built the application image, applied migrations and seeded Alice, Bob, admin and their synthetic tickets.
-- Ran all 24 Django tests in the Linux container: all passed.
-- Ran the ten tagged functional tests in the Linux container: all passed.
+- In the earlier Linux-container pilot, all 24 Django tests passed; the application and its tests were unchanged by this runner fix.
+- The ten tagged functional tests also passed in the earlier Linux-container pilot; they were not rerun during this startup-fix validation.
 - Started the application as healthy, bound to `127.0.0.1:8000`; `/healthz/` returned `{"status": "ok"}`.
 - Reproduced the Actions startup failure with the pinned image and `--user 1001:123`: the image's `zap` account is UID/GID 1000, UID 1001 has no `/etc/passwd` entry, and Java resolved `user.home` to `?` despite `HOME=/home/zap/`. ZAP then tried `/zap/?/.ZAP`, not the existing `/home/zap/.ZAP` tmpfs.
 - Configured `HOME` and Java `user.home` as `/home/zap/.ZAP`, and passed ZAP's supported `-dir /home/zap/.ZAP` option to both startup/configuration validation and scanning. A non-root 1001:123 startup test passed against the pinned image without the prior Java preferences warning.
