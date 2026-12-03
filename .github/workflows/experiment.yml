@@ -1,4 +1,4 @@
-﻿name: C0-C5 Experiment
+name: C0-C6 Experiment
 
 on:
   workflow_dispatch:
@@ -15,6 +15,7 @@ on:
           - C3
           - C4
           - C5
+          - C6
       scenario_id:
         description: Research scenario or variant identifier
         required: true
@@ -88,13 +89,15 @@ jobs:
           echo "duration_seconds=$duration_seconds" >> "$GITHUB_OUTPUT"
 
   container:
-    name: Application image build and health check
+    name: Application container checks and authenticated DAST
     needs: tests
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     outputs:
       started_at: ${{ steps.timing-end.outputs.started_at }}
       finished_at: ${{ steps.timing-end.outputs.finished_at }}
       duration_seconds: ${{ steps.timing-end.outputs.duration_seconds }}
+      dast_status: ${{ steps.dast.outputs.dast_status }}
     steps:
       - name: Record job start
         id: timing-start
@@ -121,11 +124,44 @@ jobs:
         run: docker compose up -d --wait --wait-timeout 60
 
       - name: Probe health endpoint
+        id: health
         run: curl --fail http://127.0.0.1:8000/healthz/
 
+      - name: Run functional tests against the isolated container
+        id: container-functional
+        run: docker compose exec -T web python manage.py test --tag=functional --verbosity 2
+
+      - name: Run authenticated OWASP ZAP scan
+        id: dast
+        if: >-
+          ${{
+            always() &&
+            contains(fromJSON('["C5","C6"]'), inputs.configuration) &&
+            steps.health.outcome == 'success' &&
+            steps.container-functional.outcome == 'success'
+          }}
+        env:
+          DAST_PLAN_TIMEOUT_SECONDS: "1800"
+          DAST_SPIDER_TIMEOUT_MINUTES: "5"
+          DAST_ACTIVE_SCAN_TIMEOUT_MINUTES: "15"
+        run: python scripts/run_zap.py
+
       - name: Show logs on failure
-        if: failure()
+        if: >-
+          ${{
+            always() &&
+            (failure() || steps.dast.outputs.dast_status == 'failure')
+          }}
         run: docker compose logs
+
+      - name: Upload authenticated DAST evidence
+        if: ${{ always() && contains(fromJSON('["C5","C6"]'), inputs.configuration) }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: experiment-dast-results
+          path: zap-artifacts/
+          if-no-files-found: warn
+          retention-days: 30
 
       - name: Tear down stack
         if: always()
@@ -146,7 +182,7 @@ jobs:
 
   semgrep:
     name: Semgrep SAST
-    if: contains(fromJSON('["C1","C2","C3","C4","C5"]'), inputs.configuration)
+    if: contains(fromJSON('["C1","C2","C3","C4","C5","C6"]'), inputs.configuration)
     runs-on: ubuntu-latest
     timeout-minutes: 15
     outputs:
@@ -210,7 +246,7 @@ jobs:
 
   trivy-sca:
     name: Trivy SCA
-    if: contains(fromJSON('["C2","C3","C4","C5"]'), inputs.configuration)
+    if: contains(fromJSON('["C2","C3","C4","C5","C6"]'), inputs.configuration)
     runs-on: ubuntu-latest
     timeout-minutes: 15
     outputs:
@@ -263,7 +299,7 @@ jobs:
 
   gitleaks:
     name: Gitleaks Secret Scanning
-    if: contains(fromJSON('["C3","C4","C5"]'), inputs.configuration)
+    if: contains(fromJSON('["C3","C4","C5","C6"]'), inputs.configuration)
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -346,7 +382,7 @@ jobs:
 
   trivy_image:
     name: Trivy Container Image Scan
-    if: contains(fromJSON('["C4","C5"]'), inputs.configuration)
+    if: contains(fromJSON('["C4","C5","C6"]'), inputs.configuration)
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
@@ -409,7 +445,7 @@ jobs:
 
   trivy_config:
     name: Trivy Configuration Scan
-    if: contains(fromJSON('["C4","C5"]'), inputs.configuration)
+    if: contains(fromJSON('["C4","C5","C6"]'), inputs.configuration)
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -522,7 +558,8 @@ jobs:
               "C2": ["semgrep", "trivy_sca"],
               "C3": ["semgrep", "trivy_sca", "gitleaks"],
               "C4": ["semgrep", "trivy_sca", "gitleaks", "trivy_image", "trivy_config"],
-              "C5": ["semgrep", "trivy_sca", "gitleaks", "trivy_image", "trivy_config"],
+              "C5": ["semgrep", "trivy_sca", "gitleaks", "trivy_image", "trivy_config", "dast"],
+              "C6": ["semgrep", "trivy_sca", "gitleaks", "trivy_image", "trivy_config", "dast"],
           }[configuration]
           jobs = {
               "semgrep": "semgrep",
@@ -537,6 +574,11 @@ jobs:
               )
               for scanner, job in jobs.items()
           }
+          dast_status = needs["container"].get("outputs", {}).get("dast_status")
+          if "dast" in selected:
+              statuses["dast"] = dast_status or "failure"
+          else:
+              statuses["dast"] = "not_run"
           Path("scanner-job-statuses.json").write_text(
               json.dumps(statuses, indent=2),
               encoding="utf-8",
@@ -549,23 +591,12 @@ jobs:
         continue-on-error: true
         env:
           CONFIGURATION: ${{ inputs.configuration }}
-          GATE_MODE: ${{ inputs.configuration == 'C5' && 'enforce' || 'observe' }}
         run: |
-          case "$CONFIGURATION" in
-            C0) scanners=() ;;
-            C1) scanners=(semgrep) ;;
-            C2) scanners=(semgrep trivy_sca) ;;
-            C3) scanners=(semgrep trivy_sca gitleaks) ;;
-            C4|C5) scanners=(semgrep trivy_sca gitleaks trivy_image trivy_config) ;;
-            *) echo "Unsupported configuration: $CONFIGURATION" >&2; exit 2 ;;
-          esac
-
           python scripts/security_gate.py \
             --reports-dir reports \
             --job-status-file scanner-job-statuses.json \
-            --mode "$GATE_MODE" \
             --output gate-decision.json \
-            --enabled-scanners "${scanners[@]}"
+            --configuration "$CONFIGURATION"
 
       - name: Publish gate decision
         id: decision
@@ -608,7 +639,7 @@ jobs:
           if-no-files-found: warn
           retention-days: 30
 
-      - name: Enforce gate errors and C5 decision
+      - name: Enforce gate errors and C6 decision
         if: always()
         env:
           CONFIGURATION: ${{ inputs.configuration }}
@@ -624,8 +655,8 @@ jobs:
           if result == "ERROR":
               print("Required security evidence is incomplete or invalid.")
               sys.exit(1)
-          if os.environ["CONFIGURATION"] == "C5" and result != "ALLOW":
-              print("C5 enforcement blocked the simulated promotion.")
+          if os.environ["CONFIGURATION"] == "C6" and result != "ALLOW":
+              print("C6 enforcement blocked the simulated promotion.")
               sys.exit(1)
           print("Gate outcome:", result)
           PY
@@ -651,7 +682,7 @@ jobs:
       - security-gate
     if: >-
       ${{
-        inputs.configuration == 'C5' &&
+        inputs.configuration == 'C6' &&
         needs.tests.result == 'success' &&
         needs.container.result == 'success' &&
         needs.security-gate.result == 'success' &&
@@ -672,7 +703,7 @@ jobs:
 
       - name: Mark simulated release promotion
         run: |
-          echo "SIMULATED ONLY: C5 approved this release candidate."
+          echo "SIMULATED ONLY: C6 approved this release candidate."
           echo "No deployment or public release is performed by this workflow."
 
       - name: Record job end
@@ -741,8 +772,24 @@ jobs:
               gate = json.loads(gate_path.read_text(encoding="utf-8"))
           else:
               gate = {"policy_decision": "ERROR", "scanner_results": {}}
-
           configuration = os.environ["CONFIGURATION"]
+          dast_enabled = configuration in ("C5", "C6")
+          dast_execution_path = artifact_dir / "zap-execution.json"
+          if dast_execution_path.is_file():
+              dast_execution = json.loads(
+                  dast_execution_path.read_text(encoding="utf-8")
+              )
+          else:
+              dast_execution = {
+                  "enabled": dast_enabled,
+                  "status": "NOT_STARTED" if dast_enabled else "NOT_RUN",
+                  "auth_validation_status": (
+                      "NOT_CONFIRMED" if dast_enabled else "NOT_RUN"
+                  ),
+                  "report_available": False,
+                  "incomplete_scan": dast_enabled,
+              }
+
           decision = gate.get("policy_decision", "ERROR")
           jobs = {}
           for name, details in needs.items():
@@ -755,7 +802,7 @@ jobs:
               }
 
           release_decision = "NOT_ELIGIBLE"
-          if configuration == "C5":
+          if configuration == "C6":
               if decision == "ERROR":
                   release_decision = "ERROR"
               elif decision == "BLOCK":
@@ -770,25 +817,94 @@ jobs:
               else:
                   release_decision = "NOT_APPROVED"
 
-          started_epoch = int(os.environ["RECORD_STARTED_EPOCH"])
           finished_at = datetime.now(timezone.utc)
+          job_starts = [
+              datetime.fromisoformat(item["started_at"].replace("Z", "+00:00"))
+              for item in jobs.values()
+              if item["started_at"]
+          ]
+          workflow_started_at = min(job_starts) if job_starts else finished_at
+          workflow_elapsed = int(
+              (finished_at - workflow_started_at).total_seconds()
+          )
+          dast_result = gate.get("scanner_results", {}).get("dast", {})
           record = {
               "commit_sha": os.environ["COMMIT_SHA"],
               "scenario_id": os.environ["SCENARIO_ID"],
               "configuration": configuration,
               "github_run_id": os.environ["RUN_ID"],
               "github_run_attempt": os.environ["RUN_ATTEMPT"],
+              "dast": {
+                  "enabled": dast_enabled,
+                  "execution_status": (
+                      dast_execution.get("status", "NOT_RUN")
+                      if dast_enabled else "NOT_RUN"
+                  ),
+                  "configuration_validation_status": dast_execution.get(
+                      "configuration_validation_status"
+                  ),
+                  "zap_version": dast_execution.get("zap_version"),
+                  "zap_container_digest": dast_execution.get(
+                      "zap_container_digest"
+                  ),
+                  "configuration_id": dast_execution.get(
+                      "configuration_id"
+                  ),
+                  "configuration_sha256": dast_execution.get(
+                      "configuration_sha256"
+                  ),
+                  "effective_configuration_sha256": dast_execution.get(
+                      "effective_configuration_sha256"
+                  ),
+                  "duration_seconds": dast_execution.get("duration_seconds"),
+                  "total_duration_seconds": dast_execution.get(
+                      "total_duration_seconds"
+                  ),
+                  "alerts_by_risk": dast_result.get("risk_counts"),
+                  "alert_count": dast_result.get("alerts"),
+                  "alert_instances_by_risk": dast_result.get(
+                      "instances_by_risk"
+                  ),
+                  "authentication_validation_status": (
+                      dast_execution.get(
+                          "auth_validation_status", "NOT_CONFIRMED"
+                      )
+                      if dast_enabled else "NOT_RUN"
+                  ),
+                  "report_available": (
+                      dast_execution.get("report_available", False)
+                      if dast_enabled else False
+                  ),
+                  "time_limit_reached": dast_execution.get(
+                      "time_limit_reached", False
+                  ),
+                  "incomplete_scan": (
+                      dast_execution.get("incomplete_scan", True)
+                      if dast_enabled else False
+                  ),
+                  "time_limits": dast_execution.get("time_limits"),
+                  "error": dast_execution.get("error"),
+              },
               "scanner_status": {
                   name: details.get("status")
                   for name, details in gate.get("scanner_results", {}).items()
               },
               "policy_decision": decision,
               "release_decision": release_decision,
+              "release_promotion_status": release_decision,
               "job_timing": jobs,
               "record_timing": {
                   "started_at": os.environ["RECORD_STARTED_AT"],
                   "finished_at": finished_at.isoformat(),
-                  "duration_seconds": int(finished_at.timestamp()) - started_epoch,
+                  "duration_seconds": int(
+                      finished_at.timestamp()
+                      - int(os.environ["RECORD_STARTED_EPOCH"])
+                  ),
+              },
+              "workflow_timing": {
+                  "started_at": workflow_started_at.isoformat(),
+                  "recorded_at": finished_at.isoformat(),
+                  "elapsed_seconds": workflow_elapsed,
               },
           }
           Path("experiment-record.json").write_text(

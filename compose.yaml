@@ -7,6 +7,7 @@ services:
       - .env
     environment:
       DATABASE_PATH: /app/data/db.sqlite3
+      DJANGO_ALLOWED_HOSTS: "${DJANGO_ALLOWED_HOSTS:-localhost,127.0.0.1},web"
     volumes:
       - helpdesk-data:/app/data
     cap_drop:
@@ -18,5 +19,27 @@ services:
       interval: 10s
       timeout: 5s
       retries: 5
+  zap:
+    image: zaproxy/zap-stable@sha256:7840969c7c9fead565bf9734b12f49f6886db90b1d35b1f74d79710bbd081dab
+    profiles:
+      - dast
+    user: "${ZAP_RUN_UID:-1000}:${ZAP_RUN_GID:-1000}"
+    entrypoint: ["zap.sh"]
+    command: ["-cmd", "-autorun", "/zap/wrk/automation.yaml"]
+    environment:
+      ALICE_PASSWORD: ${ALICE_PASSWORD:?Generate .env with scripts/setup_env.py}
+      DAST_PLAN_TIMEOUT_SECONDS: ${DAST_PLAN_TIMEOUT_SECONDS:-1800}
+      DAST_SPIDER_TIMEOUT_MINUTES: ${DAST_SPIDER_TIMEOUT_MINUTES:-5}
+      DAST_ACTIVE_SCAN_TIMEOUT_MINUTES: ${DAST_ACTIVE_SCAN_TIMEOUT_MINUTES:-15}
+    volumes:
+      - ./security/zap/automation.yaml:/zap/wrk/automation.yaml:ro
+      - ./zap-artifacts:/zap/wrk/output
+    tmpfs:
+      - /tmp
+      - /home/zap/.ZAP:uid=${ZAP_RUN_UID:-1000},gid=${ZAP_RUN_GID:-1000},mode=0700
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
 volumes:
   helpdesk-data:

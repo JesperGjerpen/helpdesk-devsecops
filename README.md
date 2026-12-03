@@ -11,11 +11,11 @@ The application provides a baseline for evaluating security controls. Controlled
 | Login/logout, tickets, comments and administrator controls | Implemented |
 | Docker deployment and persistent SQLite database | Running locally |
 | Cross-user ticket access | Manually verified: Bob receives 404 for Alice's ticket |
-| Automated application tests | 22 tests passed locally on 30 September 2026 |
+| Automated application tests | 24 Django tests; a Windows-local run has one existing POSIX-path assertion incompatibility (see [verification](docs/VERIFICATION.md)) |
 | Git baseline commit/tag | To be confirmed in the local repository |
 | GitHub Actions application workflow | Included: checks, tests, image build and health probe |
 | Security scanning workflow | Included: Semgrep SAST, Trivy SCA/configuration/image scans and Gitleaks |
-| Scanner-based security gate | Reports are uploaded as artifacts; enforcement thresholds are still being evaluated |
+| Scanner-based security gate | Semgrep, Trivy and Gitleaks policies retained; authenticated ZAP DAST is integrated into experimental C5/C6 |
 | Controlled vulnerability dataset and evaluation | Planned |
 
 ## Architecture
@@ -119,7 +119,8 @@ docker compose exec web python manage.py makemigrations --check --dry-run
 docker compose exec web python manage.py test --verbosity 2
 ```
 
-Expected results: no system-check issues, no missing migrations and 22 passing tests.
+Expected on the Linux CI runner: no system-check issues, no missing migrations
+and 24 passing tests.
 
 Deployment-readiness check:
 
@@ -251,6 +252,44 @@ The `Security Scanning` workflow runs on pushes and pull requests targeting `mai
 
 Each scan writes a JSON report and uploads it as a GitHub Actions artifact, including when a scan reports findings. The current workflow is intended to collect evidence while the experiment's severity thresholds and blocking security gate are evaluated. CI runs on GitHub's runner and does not deploy to either developer's laptop.
 
+### OWASP ZAP in the experimental workflow
+
+The manual **C0-C6 Experiment** workflow adds authenticated DAST only for C5 and C6. The version-controlled `security/zap/automation.yaml` is run by `zaproxy/zap-stable` 2.16.1 pinned to digest `sha256:7840969c7c9fead565bf9734b12f49f6886db90b1d35b1f74d79710bbd081dab`. It uses ZAP form-based authentication with Alice's synthetic demo account, fetches and submits Django's normal CSRF token, uses cookie session management, crawls the helpdesk context, waits for passive scanning, performs an active scan, and generates a `traditional-json` report. The ZAP runner renders the configured integer time limits before validating and executing the plan; its outer timeout enforces the overall plan limit.
+
+ZAP is a Compose profile service on the private Compose network and targets only `http://web:8000`. The app's Compose configuration allows the internal `web` hostname while its host port remains bound to `127.0.0.1`; no public listener is added. The plan requires ZAP's authentication-success statistic and makes an authenticated request as Alice to the protected ticket list, requiring HTTP 200 (rather than a login redirect). The runner records execution failure, authentication validation, report availability, alerts by risk, scan duration, pinned image digest, source/effective plan hashes, configured limits, and incomplete/time-limit evidence. Credentials, cookies and session data are not included in the report artifact; diagnostic logs redact authentication headers, session cookies, CSRF values and Alice's password.
+
+| Configuration | SAST | SCA | Secrets | Image | Config | DAST | Gate |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| C0 | No | No | No | No | No | No | Observe |
+| C1 | Yes | No | No | No | No | No | Observe |
+| C2 | Yes | Yes | No | No | No | No | Observe |
+| C3 | Yes | Yes | Yes | No | No | No | Observe |
+| C4 | Yes | Yes | Yes | Yes | Yes | No | Observe |
+| C5 | Yes | Yes | Yes | Yes | Yes | Yes | Observe |
+| C6 | Yes | Yes | Yes | Yes | Yes | Yes | Enforce |
+
+C5 and C6 use identical scanners and scan settings. C5 observes policy findings and never simulates promotion; only C6 can promote, and only after an `ALLOW` decision, valid evidence and passing application checks. A ZAP HIGH alert blocks under policy; MEDIUM, LOW and Informational alerts are recorded. Missing/invalid reports, failed execution, failed authentication or incomplete DAST evidence are `ERROR` in either mode.
+
+For a local Docker pilot, run from the project root in PowerShell:
+
+```powershell
+py scripts/setup_env.py
+docker compose build
+docker compose run --rm web python manage.py migrate --noinput
+docker compose run --rm web python manage.py seed_demo
+docker compose up -d --wait --wait-timeout 60
+docker compose exec -T web python manage.py test --tag=functional --verbosity 2
+py scripts/run_zap.py
+py scripts/security_gate.py --reports-dir zap-artifacts --enabled-scanners dast --mode observe --output zap-artifacts/gate-decision.json
+docker compose down -v
+```
+
+Inspect `zap-artifacts/zap-execution.json` and confirm `status` is `SUCCESS`, `auth_validation_status` is `PASSED` and the report is available before interpreting findings. The container job includes its own cleanup step; the final local command removes the test database volume.
+
+For the first GitHub Actions pilot, push this implementation to a review branch and run **Actions → C0-C6 Experiment** on that branch with `C5` and a pilot scenario ID. Review the `experiment-dast-results`, `experiment-gate-decision` and `experiment-record` artifacts. After C5 authenticated scanning and evidence have been reviewed, use a separate C6 pilot to test enforcement and promotion eligibility. The proposed final workload is 2 application revisions × 7 configurations × 3 repetitions = 42 runs; it is planned, not completed, and excludes pilots and separate infrastructure-hardening experiments.
+
+DAST coverage is not guaranteed for the seeded scenarios. Findings such as stored XSS or SQL injection may or may not be detected; IDOR and role/ownership testing require independent validation and are not established by scanning as Alice alone. Additional findings such as missing headers must be tracked separately from the predefined vulnerability dataset. See [the experiment plan](docs/EXPERIMENT_PLAN.md) for safely applying infrastructure commits to the vulnerable revision and creating new immutable references without replacing application changes or moving existing tags.
+
 ### 5. Collaborate through branches
 
 Start changes from an updated `main` with no uncommitted work:
@@ -323,13 +362,12 @@ New accounts use the initial passwords in `.env`.
 
 ## Remaining project work
 
-1. Verify the initial workflow on GitHub.
-2. Implement and document scanner severity thresholds and a blocking security gate.
-3. Add DAST against the isolated test deployment if included in scope.
-4. Define approximately 12–16 controlled vulnerability variants and their expected outcomes.
-5. Compare control configurations, detection coverage, gate outcomes and execution overhead.
+1. Run and review a C5 authenticated DAST pilot on the hardened application revision.
+2. Verify a separate C6 enforcement pilot and its simulated-promotion conditions.
+3. Apply only the reviewed infrastructure changes to the vulnerable revision, retaining its vulnerability dataset.
+4. Complete ground-truth validation, freeze new immutable references, and then run the planned repetitions.
 
-Baseline regression failures must be recorded separately from scanner findings. An early test failure must not prevent collection of scanner results in the measurement workflow. DAST requires an already running target; its gate can prevent later promotion, not the test deployment that precedes it.
+Baseline regression failures must be recorded separately from scanner findings. DAST requires an already running target; its gate can prevent later simulated promotion, not the isolated test deployment that precedes it. Docker execution and GitHub Actions pilot results remain to be verified for this implementation.
 
 Methodology and results templates are in `docs/EXPERIMENT_PLAN.md` and `docs/results-template.csv`. Passing the baseline tests establishes specific tested properties, not absence of all vulnerabilities. Local research and hosting use Docker Compose with SQLite. Scanner reports are retained as workflow artifacts for 30 days.
 

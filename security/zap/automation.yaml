@@ -1,0 +1,103 @@
+---
+env:
+  parameters:
+    failOnError: true
+    failOnWarning: true
+    continueOnFailure: false
+    progressToStdout: true
+  contexts:
+    - name: helpdesk
+      urls:
+        - http://web:8000
+      includePaths:
+        - ^http://web:8000(?:/.*)?$
+      excludePaths:
+        - ^http://web:8000/logout/.*$
+      authentication:
+        method: form
+        parameters:
+          loginPageUrl: http://web:8000/login/
+          loginRequestUrl: http://web:8000/login/
+          loginRequestBody: username={%username%}&password={%password%}&next=%2F&csrfmiddlewaretoken={%csrfmiddlewaretoken%}
+        verification:
+          method: response
+          loggedInRegex: "Alice.{0,8}demo ticket"
+          loggedOutRegex: "Log in"
+      sessionManagement:
+        method: cookie
+      users:
+        - name: alice
+          credentials:
+            username: alice
+            password: ${ALICE_PASSWORD}
+  vars:
+    targetUrl: http://web:8000
+    spiderTimeout: ${DAST_SPIDER_TIMEOUT_MINUTES}
+    activeScanTimeout: ${DAST_ACTIVE_SCAN_TIMEOUT_MINUTES}
+
+jobs:
+  - type: spider
+    parameters:
+      context: helpdesk
+      user: alice
+      maxDuration: ${spiderTimeout}
+      maxDepth: 8
+      logoutAvoidance: true
+    tests:
+      - name: Alice authentication succeeded
+        type: stats
+        statistic: stats.auth.success
+        site: ${targetUrl}
+        operator: ">="
+        value: 1
+        onFail: error
+
+  - type: requestor
+    parameters:
+      user: alice
+    requests:
+      - name: Alice protected ticket listing
+        url: http://web:8000/
+        method: GET
+        responseCode: 200
+
+  - type: passiveScan-wait
+
+  - type: activeScan
+    parameters:
+      context: helpdesk
+      user: alice
+      maxScanDurationInMins: ${activeScanTimeout}
+      maxRuleDurationInMins: 2
+      defaultStrength: Medium
+      defaultThreshold: Medium
+      handleAntiCSRFTokens: true
+      threadPerHost: 2
+
+  - type: passiveScan-wait
+
+  - type: report
+    alwaysRun: true
+    parameters:
+      template: traditional-json
+      reportDir: /zap/wrk/output
+      reportFile: zap-results
+      reportTitle: Helpdesk authenticated DAST results
+      reportDescription: Authenticated ZAP report for the isolated helpdesk test instance.
+      displayReport: false
+    risks:
+      - high
+      - medium
+      - low
+      - info
+    confidences:
+      - high
+      - medium
+      - low
+      - falsepositive
+
+  - type: exitStatus
+    parameters:
+      okExitValue: 0
+      errorExitValue: 1
+      warnExitValue: 2
