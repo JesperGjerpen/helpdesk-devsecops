@@ -435,6 +435,25 @@ def main():
                 raise ReportError("ZAP execution metadata must be an object")
             if dast_execution.get("enabled") is not True:
                 raise ReportError("ZAP execution metadata does not enable DAST")
+            initialization_status = dast_execution.get(
+                "container_initialization_status"
+            )
+            if (
+                initialization_status is not None
+                and initialization_status != "PASSED"
+            ):
+                raise ReportError(
+                    "ZAP container initialization did not pass: "
+                    f"{initialization_status}"
+                )
+            if dast_execution.get("status") in (
+                "INITIALIZATION_FAILED",
+                "INITIALIZATION_TIMEOUT",
+            ):
+                raise ReportError(
+                    "ZAP container initialization did not pass before "
+                    "Automation Framework validation"
+                )
             if dast_execution.get("configuration_validation_status") != "PASSED":
                 raise ReportError("ZAP Automation Framework config validation did not pass")
             if dast_execution.get("status") != "SUCCESS":

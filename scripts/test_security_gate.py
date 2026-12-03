@@ -381,6 +381,38 @@ class SecurityGateTests(unittest.TestCase):
             self.assertEqual(decision["policy_decision"], "ERROR")
             self.assertEqual(decision["scanner_results"]["dast"]["status"], "ERROR")
 
+    def test_initialization_failure_is_distinguished_from_plan_validation(self):
+        failed_execution = {
+            **SUCCESSFUL_DAST_EXECUTION,
+            "status": "INITIALIZATION_FAILED",
+            "exit_code": 1,
+            "container_initialization_status": "FAILED",
+            "configuration_validation_status": "NOT_RUN",
+            "configuration_validation_started": False,
+        }
+        with tempfile.TemporaryDirectory() as temp_dir:
+            directory = Path(temp_dir)
+            reports_dir = directory / "reports"
+            reports_dir.mkdir()
+            self.write_dast_execution(reports_dir, failed_execution)
+            (reports_dir / "zap-results.json").write_text(
+                json.dumps(REPORTS["dast"][1]), encoding="utf-8"
+            )
+            process, decision, _ = self.run_gate(
+                directory, ["dast"], {"dast": "failure"}
+            )
+
+        self.assertEqual(process.returncode, 2)
+        self.assertEqual(decision["policy_decision"], "ERROR")
+        self.assertTrue(any(
+            "container initialization" in error.lower()
+            for error in decision["errors"]
+        ))
+        self.assertFalse(any(
+            "framework config validation" in error.lower()
+            for error in decision["errors"]
+        ))
+
     def test_disabled_dast_is_not_run(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             process, decision, _ = self.run_gate(

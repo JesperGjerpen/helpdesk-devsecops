@@ -843,6 +843,33 @@ jobs:
                   "configuration_validation_status": dast_execution.get(
                       "configuration_validation_status"
                   ),
+                  "configuration_validation_started": dast_execution.get(
+                      "configuration_validation_started", False
+                  ),
+                  "container_initialization_status": dast_execution.get(
+                      "container_initialization_status", "NOT_RUN"
+                  ),
+                  "container_initialization_exit_code": dast_execution.get(
+                      "container_initialization_exit_code"
+                  ),
+                  "container_initialization_duration_seconds": (
+                      dast_execution.get(
+                          "container_initialization_duration_seconds"
+                      )
+                  ),
+                  "container_uid": dast_execution.get("container_uid"),
+                  "container_gid": dast_execution.get("container_gid"),
+                  "home_directory": dast_execution.get("home_directory"),
+                  "java_user_home": dast_execution.get("java_user_home"),
+                  "zap_home_writable": dast_execution.get(
+                      "zap_home_writable"
+                  ),
+                  "output_directory_writable": dast_execution.get(
+                      "output_directory_writable"
+                  ),
+                  "automation_config_readable": dast_execution.get(
+                      "automation_config_readable"
+                  ),
                   "zap_version": dast_execution.get("zap_version"),
                   "zap_container_digest": dast_execution.get(
                       "zap_container_digest"

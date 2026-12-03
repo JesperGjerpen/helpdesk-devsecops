@@ -25,12 +25,20 @@ services:
       - dast
     user: "${ZAP_RUN_UID:-1000}:${ZAP_RUN_GID:-1000}"
     entrypoint: ["zap.sh"]
-    command: ["-cmd", "-autorun", "/zap/wrk/automation.yaml"]
+    command:
+      - -dir
+      - /home/zap/.ZAP
+      - -cmd
+      - -autorun
+      - /zap/wrk/automation.yaml
     environment:
       ALICE_PASSWORD: ${ALICE_PASSWORD:?Generate .env with scripts/setup_env.py}
       DAST_PLAN_TIMEOUT_SECONDS: ${DAST_PLAN_TIMEOUT_SECONDS:-1800}
       DAST_SPIDER_TIMEOUT_MINUTES: ${DAST_SPIDER_TIMEOUT_MINUTES:-5}
       DAST_ACTIVE_SCAN_TIMEOUT_MINUTES: ${DAST_ACTIVE_SCAN_TIMEOUT_MINUTES:-15}
+      ZAP_HOME: /home/zap/.ZAP
+      HOME: /home/zap/.ZAP
+      JAVA_TOOL_OPTIONS: -Duser.home=/home/zap/.ZAP
     volumes:
       - ./security/zap/automation.yaml:/zap/wrk/automation.yaml:ro
       - ./zap-artifacts:/zap/wrk/output

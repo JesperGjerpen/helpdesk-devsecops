@@ -24,12 +24,39 @@ ZAP_IMAGE = (
     "zaproxy/zap-stable@sha256:"
     "7840969c7c9fead565bf9734b12f49f6886db90b1d35b1f74d79710bbd081dab"
 )
+ZAP_HOME = "/home/zap/.ZAP"
 SENSITIVE_HEADERS = {
     "cookie",
     "set-cookie",
     "authorization",
     "proxy-authorization",
 }
+CONTAINER_PREFLIGHT_SCRIPT = r"""
+uid="$(id -u)"
+gid="$(id -g)"
+java_user_home="$(java -XshowSettings:properties -version 2>&1 | sed -n 's/^[[:space:]]*user.home = //p' | head -n 1)"
+zap_home_writable=false
+output_directory_writable=false
+automation_config_readable=false
+test -w "$ZAP_HOME" && zap_home_writable=true
+test -w /zap/wrk/output && output_directory_writable=true
+test -r /zap/wrk/automation.yaml && automation_config_readable=true
+printf 'ZAP_PREFLIGHT_UID=%s\n' "$uid"
+printf 'ZAP_PREFLIGHT_GID=%s\n' "$gid"
+printf 'ZAP_PREFLIGHT_HOME=%s\n' "$HOME"
+printf 'ZAP_PREFLIGHT_JAVA_USER_HOME=%s\n' "$java_user_home"
+printf 'ZAP_PREFLIGHT_ZAP_HOME_WRITABLE=%s\n' "$zap_home_writable"
+printf 'ZAP_PREFLIGHT_OUTPUT_WRITABLE=%s\n' "$output_directory_writable"
+printf 'ZAP_PREFLIGHT_CONFIG_READABLE=%s\n' "$automation_config_readable"
+if [ "$HOME" != "$ZAP_HOME" ] ||
+   [ "$java_user_home" != "$ZAP_HOME" ] ||
+   [ "$zap_home_writable" != true ] ||
+   [ "$output_directory_writable" != true ] ||
+   [ "$automation_config_readable" != true ]; then
+    exit 1
+fi
+exec zap.sh -dir "$ZAP_HOME" -cmd -version
+"""
 
 
 def redact_sensitive_text(text, password):
@@ -124,12 +151,62 @@ def write_github_output(name, value):
             output.write(f"{name}={value}\n")
 
 
-def run_compose_zap(arguments, environment, timeout_seconds):
+def parse_container_preflight(output):
+    values = {}
+    for line in output.splitlines():
+        if not line.startswith("ZAP_PREFLIGHT_") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        values[key[len("ZAP_PREFLIGHT_"):]] = value
+
+    def parse_integer(name):
+        try:
+            return int(values[name])
+        except (KeyError, ValueError):
+            return None
+
+    def parse_boolean(name):
+        value = values.get(name)
+        if value == "true":
+            return True
+        if value == "false":
+            return False
+        return None
+
+    return {
+        "container_uid": parse_integer("UID"),
+        "container_gid": parse_integer("GID"),
+        "home_directory": values.get("HOME"),
+        "java_user_home": values.get("JAVA_USER_HOME"),
+        "zap_home_writable": parse_boolean("ZAP_HOME_WRITABLE"),
+        "output_directory_writable": parse_boolean("OUTPUT_WRITABLE"),
+        "automation_config_readable": parse_boolean("CONFIG_READABLE"),
+    }
+
+
+def container_preflight_passed(exit_code, timed_out, details):
+    return (
+        exit_code == 0
+        and not timed_out
+        and details["container_uid"] is not None
+        and details["container_gid"] is not None
+        and details["home_directory"] == ZAP_HOME
+        and details["java_user_home"] == ZAP_HOME
+        and details["zap_home_writable"] is True
+        and details["output_directory_writable"] is True
+        and details["automation_config_readable"] is True
+    )
+
+
+def run_compose_zap(arguments, environment, timeout_seconds, entrypoint=None):
     container_name = f"zap-dast-{uuid.uuid4().hex[:12]}"
     command = [
         "docker", "compose", "--profile", "dast", "run", "--rm", "--no-deps",
-        "--name", container_name, "zap", *arguments,
+        "--name", container_name,
     ]
+    if entrypoint:
+        command.extend(["--entrypoint", entrypoint])
+    command.extend(["zap", *arguments])
     try:
         result = subprocess.run(
             command,
@@ -183,8 +260,19 @@ def main():
         "status": "NOT_STARTED",
         "exit_code": None,
         "configuration_validation_status": "NOT_RUN",
+        "configuration_validation_started": False,
         "configuration_check_exit_code": None,
         "configuration_validation_duration_seconds": None,
+        "container_initialization_status": "NOT_RUN",
+        "container_initialization_exit_code": None,
+        "container_initialization_duration_seconds": None,
+        "container_uid": None,
+        "container_gid": None,
+        "home_directory": None,
+        "java_user_home": None,
+        "zap_home_writable": None,
+        "output_directory_writable": None,
+        "automation_config_readable": None,
         "zap_version": ZAP_VERSION,
         "zap_container_digest": ZAP_IMAGE.split("@", 1)[1],
         "configuration_sha256": None,
@@ -251,30 +339,70 @@ def main():
         environment.setdefault("ZAP_RUN_GID", "1000")
 
     total_started = time.monotonic()
-    validation_started = time.monotonic()
-    validation_code, validation_output, validation_timeout = run_compose_zap(
-        ["-cmd", "-autocheck", "/zap/wrk/output/automation.runtime.yaml"],
-        environment,
-        min(plan_timeout + 300, 180),
+    initialization_started = time.monotonic()
+    initialization_code, initialization_output, initialization_timeout = (
+        run_compose_zap(
+            ["-c", CONTAINER_PREFLIGHT_SCRIPT],
+            environment,
+            min(plan_timeout + 300, 180),
+            entrypoint="/bin/sh",
+        )
     )
-    execution["configuration_check_exit_code"] = validation_code
-    execution["configuration_validation_duration_seconds"] = round(
-        time.monotonic() - validation_started, 3
+    initialization_details = parse_container_preflight(initialization_output)
+    execution.update(initialization_details)
+    execution["container_initialization_exit_code"] = initialization_code
+    execution["container_initialization_duration_seconds"] = round(
+        time.monotonic() - initialization_started, 3
     )
-    execution["configuration_validation_status"] = (
+    initialization_passed = container_preflight_passed(
+        initialization_code,
+        initialization_timeout,
+        initialization_details,
+    )
+    execution["container_initialization_status"] = (
         "PASSED"
-        if validation_code == 0 and not validation_timeout
-        else "FAILED"
+        if initialization_passed
+        else ("TIMEOUT" if initialization_timeout else "FAILED")
     )
-    output = validation_output
-    timed_out = validation_timeout
-    exit_code = validation_code
+
+    output = initialization_output
+    timed_out = False
+    exit_code = initialization_code
     scan_duration = 0.0
+    validation_timeout = False
+
+    if initialization_passed:
+        execution["configuration_validation_started"] = True
+        validation_started = time.monotonic()
+        validation_code, validation_output, validation_timeout = (
+            run_compose_zap(
+                [
+                    "-dir", ZAP_HOME,
+                    "-cmd", "-autocheck",
+                    "/zap/wrk/output/automation.runtime.yaml",
+                ],
+                environment,
+                min(plan_timeout + 300, 180),
+            )
+        )
+        execution["configuration_check_exit_code"] = validation_code
+        execution["configuration_validation_duration_seconds"] = round(
+            time.monotonic() - validation_started, 3
+        )
+        execution["configuration_validation_status"] = (
+            "PASSED"
+            if validation_code == 0 and not validation_timeout
+            else "FAILED"
+        )
+        output = f"{output}\n{validation_output}"
+        timed_out = validation_timeout
+        exit_code = validation_code
 
     if execution["configuration_validation_status"] == "PASSED":
         scan_started = time.monotonic()
         exit_code, scan_output, timed_out = run_compose_zap(
             [
+                "-dir", ZAP_HOME,
                 "-cmd", "-autorun",
                 "/zap/wrk/output/automation.runtime.yaml",
             ],
@@ -298,22 +426,28 @@ def main():
         output,
     ))
     success = (
-        execution["configuration_validation_status"] == "PASSED"
+        initialization_passed
+        and execution["configuration_validation_status"] == "PASSED"
         and exit_code == 0
         and not timed_out
         and not scan_time_limit_reached
         and report_available
     )
+    if success:
+        status = "SUCCESS"
+    elif not initialization_passed:
+        status = (
+            "INITIALIZATION_TIMEOUT"
+            if initialization_timeout else "INITIALIZATION_FAILED"
+        )
+    elif timed_out:
+        status = "TIMEOUT"
+    elif scan_time_limit_reached:
+        status = "INCOMPLETE"
+    else:
+        status = "FAILED"
     execution.update({
-        "status": (
-            "SUCCESS" if success
-            else (
-                "TIMEOUT" if timed_out
-                else (
-                    "INCOMPLETE" if scan_time_limit_reached else "FAILED"
-                )
-            )
-        ),
+        "status": status,
         "exit_code": exit_code,
         "duration_seconds": scan_duration,
         "total_duration_seconds": total_duration,
@@ -322,7 +456,12 @@ def main():
         "time_limit_reached": scan_time_limit_reached,
         "incomplete_scan": not success,
     })
-    if validation_timeout:
+    if not initialization_passed:
+        execution["error"] = (
+            "ZAP container initialization preflight failed before "
+            "Automation Framework validation"
+        )
+    elif validation_timeout:
         execution["error"] = (
             "The pinned ZAP Automation Framework configuration check exceeded "
             "its 180-second limit"
@@ -335,7 +474,8 @@ def main():
         execution["error"] = "ZAP diagnostics indicate a scan time limit was reached"
     elif execution["configuration_validation_status"] != "PASSED":
         execution["error"] = (
-            "The pinned ZAP Automation Framework rejected automation.yaml "
+            "ZAP initialized successfully but Automation Framework "
+            "configuration validation failed "
             f"(exit status {validation_code})"
         )
     elif exit_code != 0:

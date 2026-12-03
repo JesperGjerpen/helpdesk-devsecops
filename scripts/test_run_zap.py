@@ -9,6 +9,42 @@ from run_zap import redact_report_value
 
 
 class ZapArtifactSanitizationTests(unittest.TestCase):
+    def test_container_preflight_accepts_matching_writable_homes(self):
+        output = "\n".join((
+            "ZAP_PREFLIGHT_UID=1001",
+            "ZAP_PREFLIGHT_GID=123",
+            "ZAP_PREFLIGHT_HOME=/home/zap/.ZAP",
+            "ZAP_PREFLIGHT_JAVA_USER_HOME=/home/zap/.ZAP",
+            "ZAP_PREFLIGHT_ZAP_HOME_WRITABLE=true",
+            "ZAP_PREFLIGHT_OUTPUT_WRITABLE=true",
+            "ZAP_PREFLIGHT_CONFIG_READABLE=true",
+        ))
+
+        details = run_zap.parse_container_preflight(output)
+
+        self.assertEqual(details["container_uid"], 1001)
+        self.assertEqual(details["container_gid"], 123)
+        self.assertTrue(
+            run_zap.container_preflight_passed(0, False, details)
+        )
+
+    def test_container_preflight_rejects_unmapped_java_home(self):
+        output = "\n".join((
+            "ZAP_PREFLIGHT_UID=1001",
+            "ZAP_PREFLIGHT_GID=123",
+            "ZAP_PREFLIGHT_HOME=/home/zap/.ZAP",
+            "ZAP_PREFLIGHT_JAVA_USER_HOME=?",
+            "ZAP_PREFLIGHT_ZAP_HOME_WRITABLE=true",
+            "ZAP_PREFLIGHT_OUTPUT_WRITABLE=true",
+            "ZAP_PREFLIGHT_CONFIG_READABLE=true",
+        ))
+
+        details = run_zap.parse_container_preflight(output)
+
+        self.assertFalse(
+            run_zap.container_preflight_passed(0, False, details)
+        )
+
     def test_redacts_credentials_tokens_and_authentication_headers(self):
         report = {
             "site": [{
