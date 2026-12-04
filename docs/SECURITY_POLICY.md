@@ -19,6 +19,7 @@ The platform uses the following security controls:
 | Secret scanning | Gitleaks | Secret detection in Git history |
 | Container scanning | Trivy | Container image vulnerability scanning |
 | Configuration scanning | Trivy | Infrastructure/configuration scanning |
+| DAST | OWASP ZAP | Authenticated dynamic web application scanning |
 
 ## 3. Gate thresholds
 
@@ -46,6 +47,15 @@ The platform uses the following security controls:
 
 - Block misconfigurations classified as `CRITICAL`.
 - Record lower-severity findings without blocking.
+
+### OWASP ZAP DAST
+
+- Block `HIGH` risk alerts.
+- Record `MEDIUM`, `LOW` and `Informational` alerts without independently blocking.
+- Interpret ZAP `traditional-json` `riskcode` values `3`, `2`, `1` and `0` as High, Medium, Low and Informational, respectively.
+- Require a valid report for the expected in-scope Compose application origin, successful ZAP execution, and successful authentication validation against the protected ticket listing.
+- An unauthenticated, incomplete or failed scan, missing report or invalid report is `ERROR`, never a clean scan.
+- Vulnerability alerts do not determine the ZAP process exit status; the central gate evaluates the JSON evidence.
 
 ## 4. Scanner errors
 
@@ -99,26 +109,27 @@ The security gate will be evaluated for:
 - Decisions made when scanner execution fails.
 - Additional pipeline execution overhead.
 
-The experimental workflow uses the scanner set configured for each C0–C5 run:
+The experimental workflow uses the scanner set configured for each C0–C6 run:
 
-| Configuration | Required reports | Gate mode |
-|---|---|---|
-| C0 | None | Observe |
-| C1 | Semgrep | Observe |
-| C2 | Semgrep, Trivy SCA | Observe |
-| C3 | Semgrep, Trivy SCA, Gitleaks | Observe |
-| C4 | Semgrep, Trivy SCA, Gitleaks, Trivy image | Observe |
-| C5 | Semgrep, Trivy SCA, Gitleaks, Trivy image | Enforce |
+| Configuration | Required reports | Gate mode | Simulated promotion |
+|---|---|---|---|
+| C0 | None | Observe | No |
+| C1 | Semgrep | Observe | No |
+| C2 | Semgrep, Trivy SCA | Observe | No |
+| C3 | Semgrep, Trivy SCA, Gitleaks | Observe | No |
+| C4 | Semgrep, Trivy SCA, Gitleaks, Trivy image, Trivy config | Observe | No |
+| C5 | C4 reports plus authenticated ZAP DAST | Observe | No |
+| C6 | Same reports and scanning settings as C5 | Enforce | Only if ALLOW |
 
-Trivy configuration scanning remains part of the normal `security.yml` workflow but is not enabled in the experimental C0–C5 matrix. A scanner intentionally disabled by the selected configuration is recorded as `NOT_RUN`, not treated as an error. For enabled scanners, failed or skipped jobs and missing or invalid reports produce `ERROR`.
+An intentionally disabled scanner is recorded as `NOT_RUN`, not treated as an error. For enabled scanners, failed or skipped jobs and missing or invalid reports produce `ERROR`. C0–C5 calculate and record the policy result in observe mode; vulnerability findings do not enforce a block. C6 enforces the thresholds above. C5 and C6 use the same scanners and DAST settings; only the gate mode and promotion eligibility differ. For experimental Gitleaks runs, findings are returned in JSON with a successful scanner process status so the JSON report can be evaluated as policy `BLOCK` rather than scanner execution `ERROR`.
 
-Configurations C0–C4 calculate and record the policy result in observe mode; vulnerability findings do not enforce a block. C5 enforces the thresholds above. For experimental Gitleaks runs, findings are returned in JSON with a successful scanner process status so the gate can distinguish a policy `BLOCK` from a scanner execution `ERROR`.
+The existing ordinary `security.yml` workflow is unchanged and does not enable DAST; when that workflow uses the gate's legacy scanner defaults, DAST is recorded as `NOT_RUN`. The experiment workflow opts into DAST through the validated C5/C6 configuration mapping.
 
 The exact set of required reports for each configuration must match the security controls enabled in that configuration.
 
 ## 8. Limitations
 
-A release that passes the security gate is not necessarily free from vulnerabilities. The experiment workflow's promotion is simulated only: it is possible only for an approved C5 run after application checks pass, and it does not deploy to any environment. Experiment branches are never publicly deployed.
+A release that passes the security gate is not necessarily free from vulnerabilities. The experiment workflow's promotion is simulated only: it is possible only for an approved C6 run after application checks pass, and it does not deploy to any environment. C0–C5 never promote. Experiment branches are never publicly deployed.
 
 Detection depends on scanner coverage, rule configurations, vulnerability databases and the gate thresholds.
 
@@ -131,9 +142,11 @@ Every experimental run should record:
 - Git commit SHA.
 - Security policy version.
 - Scanner versions and configurations.
+- DAST enablement, execution/authentication status, pinned ZAP image digest and plan SHA-256.
+- DAST duration, report availability, alerts by risk, configured time limits and incomplete-scan status.
 - Required scanner reports.
 - Gate mode and final decision.
 - GitHub Actions run ID.
-- Execution time.
+- Per-job and DAST execution time, plus end-to-end wall-clock workflow elapsed time. Do not sum parallel job durations.
 
 Changes to gate thresholds must be documented and version-controlled.
