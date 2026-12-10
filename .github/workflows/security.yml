@@ -135,6 +135,7 @@ jobs:
       - name: Scan Git history for secrets
         run: |
           gitleaks git . \
+            --log-opts="--full-history HEAD" \
             --redact \
             --verbose \
             --report-format json \
