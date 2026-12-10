@@ -21,8 +21,8 @@ env:
           loginRequestBody: username={%username%}&password={%password%}&next=%2F&csrfmiddlewaretoken={%csrfmiddlewaretoken%}
         verification:
           method: response
-          loggedInRegex: "Alice.{0,8}demo ticket"
-          loggedOutRegex: "Log in"
+          loggedInRegex: '<span>\s*alice\s*</span>'
+          loggedOutRegex: '<h1>\s*Log in\s*</h1>'
       sessionManagement:
         method: cookie
       users:
@@ -52,6 +52,30 @@ jobs:
         value: 1
         onFail: error
 
+  - type: spiderAjax
+    parameters:
+      context: helpdesk
+      user: alice
+      url: http://web:8000/
+      maxDuration: 2
+      maxCrawlDepth: 5
+      maxCrawlStates: 50
+      numberOfBrowsers: 1
+      browserId: firefox-headless
+      inScopeOnly: true
+      runOnlyIfModern: false
+      logoutAvoidance: true
+      clickDefaultElems: true
+      clickElemsOnce: true
+      randomInputs: true
+    tests:
+      - name: AJAX Spider discovered URLs
+        type: stats
+        statistic: spiderAjax.urls.added
+        operator: ">="
+        value: 1
+        onFail: error
+
   - type: requestor
     parameters:
       user: alice
@@ -68,11 +92,94 @@ jobs:
       context: helpdesk
       user: alice
       maxScanDurationInMins: ${activeScanTimeout}
-      maxRuleDurationInMins: 2
-      defaultStrength: Medium
+      maxRuleDurationInMins: 0
+      defaultStrength: High
       defaultThreshold: Medium
       handleAntiCSRFTokens: true
       threadPerHost: 2
+    tests:
+      - name: Authentication successes
+        type: stats
+        statistic: stats.auth.success
+        site: ${targetUrl}
+        operator: ">="
+        value: 1
+        onFail: info
+
+      - name: Authentication failures
+        type: stats
+        statistic: stats.auth.failure
+        site: ${targetUrl}
+        operator: ">="
+        value: 0
+        onFail: info
+
+      - name: Logged-in responses
+        type: stats
+        statistic: stats.auth.state.loggedin
+        site: ${targetUrl}
+        operator: ">="
+        value: 0
+        onFail: info
+
+      - name: Logged-out responses
+        type: stats
+        statistic: stats.auth.state.loggedout
+        site: ${targetUrl}
+        operator: ">="
+        value: 0
+        onFail: info
+
+      - name: Unknown authentication responses
+        type: stats
+        statistic: stats.auth.state.unknown
+        site: ${targetUrl}
+        operator: ">="
+        value: 0
+        onFail: info
+      
+      - name: Persistent XSS prime rule executions
+        type: stats
+        statistic: stats.ascan.40016.started
+        operator: ">="
+        value: 0
+        onFail: info
+
+      - name: Persistent XSS spider rule executions
+        type: stats
+        statistic: stats.ascan.40017.started
+        operator: ">="
+        value: 0
+        onFail: info
+
+      - name: Persistent XSS detection rule executions
+        type: stats
+        statistic: stats.ascan.40014.started
+        operator: ">="
+        value: 0
+        onFail: info
+
+      - name: Persistent XSS detection requests
+        type: stats
+        statistic: stats.ascan.40014.urls
+        operator: ">="
+        value: 0
+        onFail: info
+
+      - name: Persistent XSS detection execution time
+        type: stats
+        statistic: stats.ascan.40014.time
+        operator: ">="
+        value: 0
+        onFail: info
+
+      - name: Total active scanner requests
+        type: stats
+        statistic: stats.ascan.urls
+        operator: ">="
+        value: 0
+        onFail: info
+
 
   - type: passiveScan-wait
 

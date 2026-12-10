@@ -20,7 +20,10 @@ services:
       timeout: 5s
       retries: 5
   zap:
-    image: zaproxy/zap-stable@sha256:7840969c7c9fead565bf9734b12f49f6886db90b1d35b1f74d79710bbd081dab
+    image: helpdesk-zap:2.16.1-gecko0.36.0
+    build:
+      context: ./security/zap
+      dockerfile: Dockerfile
     profiles:
       - dast
     user: "${ZAP_RUN_UID:-1000}:${ZAP_RUN_GID:-1000}"
@@ -38,7 +41,7 @@ services:
       DAST_ACTIVE_SCAN_TIMEOUT_MINUTES: ${DAST_ACTIVE_SCAN_TIMEOUT_MINUTES:-15}
       ZAP_HOME: /home/zap/.ZAP
       HOME: /home/zap/.ZAP
-      JAVA_TOOL_OPTIONS: -Duser.home=/home/zap/.ZAP
+      JAVA_TOOL_OPTIONS: "-Duser.home=/home/zap/.ZAP -Dwebdriver.gecko.driver=/opt/zap-drivers/geckodriver"
     volumes:
       - ./security/zap/automation.yaml:/zap/wrk/automation.yaml:ro
       - ./zap-artifacts:/zap/wrk/output
