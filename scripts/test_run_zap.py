@@ -1,6 +1,8 @@
 """Tests for ZAP artifact sanitization."""
 
 import unittest
+from unittest.mock import patch
+from subprocess import CompletedProcess
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -18,6 +20,8 @@ class ZapArtifactSanitizationTests(unittest.TestCase):
             "ZAP_PREFLIGHT_ZAP_HOME_WRITABLE=true",
             "ZAP_PREFLIGHT_OUTPUT_WRITABLE=true",
             "ZAP_PREFLIGHT_CONFIG_READABLE=true",
+            "ZAP_PREFLIGHT_JAVA_GECKO_DRIVER=/opt/zap-drivers/geckodriver",
+            "ZAP_PREFLIGHT_GECKODRIVER_EXECUTABLE=true",
         ))
 
         details = run_zap.parse_container_preflight(output)
@@ -37,6 +41,8 @@ class ZapArtifactSanitizationTests(unittest.TestCase):
             "ZAP_PREFLIGHT_ZAP_HOME_WRITABLE=true",
             "ZAP_PREFLIGHT_OUTPUT_WRITABLE=true",
             "ZAP_PREFLIGHT_CONFIG_READABLE=true",
+            "ZAP_PREFLIGHT_JAVA_GECKO_DRIVER=/opt/zap-drivers/geckodriver",
+            "ZAP_PREFLIGHT_GECKODRIVER_EXECUTABLE=true",
         ))
 
         details = run_zap.parse_container_preflight(output)
@@ -44,6 +50,38 @@ class ZapArtifactSanitizationTests(unittest.TestCase):
         self.assertFalse(
             run_zap.container_preflight_passed(0, False, details)
         )
+
+    def test_container_preflight_rejects_unusable_driver_or_root(self):
+        details = {
+            "container_uid": 1001, "container_gid": 123,
+            "home_directory": run_zap.ZAP_HOME,
+            "java_user_home": run_zap.ZAP_HOME,
+            "zap_home_writable": True,
+            "output_directory_writable": True,
+            "automation_config_readable": True,
+            "java_gecko_driver": run_zap.GECKODRIVER,
+            "geckodriver_executable": True,
+        }
+        self.assertTrue(run_zap.container_preflight_passed(0, False, details))
+        for field, value in (("geckodriver_executable", False),
+                             ("java_gecko_driver", None), ("container_uid", 0)):
+            with self.subTest(field=field):
+                self.assertFalse(run_zap.container_preflight_passed(
+                    0, False, dict(details, **{field: value})
+                ))
+
+    @patch("run_zap.subprocess.run")
+    def test_inspect_zap_image_id(self, run):
+        image_id = "sha256:" + "a" * 64
+        run.return_value = CompletedProcess([], 0, image_id + "\n", "")
+        self.assertEqual(run_zap.inspect_zap_image_id({}), image_id)
+        self.assertEqual(run.call_args.args[0][-1], run_zap.ZAP_IMAGE)
+        run.return_value = CompletedProcess([], 1, "", "No such image")
+        with self.assertRaises(ValueError):
+            run_zap.inspect_zap_image_id({})
+        run.return_value = CompletedProcess([], 0, "not-an-image-id", "")
+        with self.assertRaises(ValueError):
+            run_zap.inspect_zap_image_id({})
 
     def test_redacts_credentials_tokens_and_authentication_headers(self):
         report = {

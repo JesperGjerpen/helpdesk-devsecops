@@ -68,6 +68,13 @@ jobs:
       clickDefaultElems: true
       clickElemsOnce: true
       randomInputs: true
+    tests:
+      - name: AJAX Spider discovered URLs
+        type: stats
+        statistic: spiderAjax.urls.added
+        operator: ">="
+        value: 1
+        onFail: error
 
   - type: requestor
     parameters:
@@ -79,12 +86,6 @@ jobs:
         responseCode: 200
 
   - type: passiveScan-wait
-
-  - type: export
-    parameters:
-      type: yaml
-      source: sitestree
-      fileName: /zap/wrk/output/sites-before-active.yaml
 
   - type: activeScan
     parameters:
@@ -179,20 +180,8 @@ jobs:
         value: 0
         onFail: info
 
-      - name: AJAX Spider discovered URLs
-        type: stats
-        statistic: spiderAjax.urls.added
-        operator: ">="
-        value: 1
-        onFail: error
 
   - type: passiveScan-wait
-
-  - type: export
-    parameters:
-      type: yaml
-      source: sitestree
-      fileName: /zap/wrk/output/sites-after-active.yaml
 
   - type: report
     alwaysRun: true

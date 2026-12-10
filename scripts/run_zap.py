@@ -20,11 +20,13 @@ EXECUTION = OUTPUT / "zap-execution.json"
 DIAGNOSTICS = OUTPUT / "zap-diagnostics.log"
 RUNTIME_CONFIG = OUTPUT / "automation.runtime.yaml"
 ZAP_VERSION = "2.16.1"
-ZAP_IMAGE = (
+ZAP_UPSTREAM_IMAGE = (
     "zaproxy/zap-stable@sha256:"
     "7840969c7c9fead565bf9734b12f49f6886db90b1d35b1f74d79710bbd081dab"
 )
+ZAP_IMAGE = "helpdesk-zap:2.16.1-gecko0.36.0"
 ZAP_HOME = "/home/zap/.ZAP"
+GECKODRIVER = "/opt/zap-drivers/geckodriver"
 SENSITIVE_HEADERS = {
     "cookie",
     "set-cookie",
@@ -35,6 +37,11 @@ CONTAINER_PREFLIGHT_SCRIPT = r"""
 uid="$(id -u)"
 gid="$(id -g)"
 java_user_home="$(java -XshowSettings:properties -version 2>&1 | sed -n 's/^[[:space:]]*user.home = //p' | head -n 1)"
+java_gecko_driver="$(java -XshowSettings:properties -version 2>&1 | sed -n 's/^[[:space:]]*webdriver.gecko.driver = //p' | head -n 1)"
+geckodriver_executable=false
+if test -x /opt/zap-drivers/geckodriver && /opt/zap-drivers/geckodriver --version >/dev/null 2>&1; then
+    geckodriver_executable=true
+fi
 zap_home_writable=false
 output_directory_writable=false
 automation_config_readable=false
@@ -48,7 +55,12 @@ printf 'ZAP_PREFLIGHT_JAVA_USER_HOME=%s\n' "$java_user_home"
 printf 'ZAP_PREFLIGHT_ZAP_HOME_WRITABLE=%s\n' "$zap_home_writable"
 printf 'ZAP_PREFLIGHT_OUTPUT_WRITABLE=%s\n' "$output_directory_writable"
 printf 'ZAP_PREFLIGHT_CONFIG_READABLE=%s\n' "$automation_config_readable"
-if [ "$HOME" != "$ZAP_HOME" ] ||
+printf 'ZAP_PREFLIGHT_JAVA_GECKO_DRIVER=%s\n' "$java_gecko_driver"
+printf 'ZAP_PREFLIGHT_GECKODRIVER_EXECUTABLE=%s\n' "$geckodriver_executable"
+if [ "$uid" = 0 ] ||
+   [ "$java_gecko_driver" != /opt/zap-drivers/geckodriver ] ||
+   [ "$geckodriver_executable" != true ] ||
+   [ "$HOME" != "$ZAP_HOME" ] ||
    [ "$java_user_home" != "$ZAP_HOME" ] ||
    [ "$zap_home_writable" != true ] ||
    [ "$output_directory_writable" != true ] ||
@@ -181,6 +193,8 @@ def parse_container_preflight(output):
         "zap_home_writable": parse_boolean("ZAP_HOME_WRITABLE"),
         "output_directory_writable": parse_boolean("OUTPUT_WRITABLE"),
         "automation_config_readable": parse_boolean("CONFIG_READABLE"),
+        "java_gecko_driver": values.get("JAVA_GECKO_DRIVER"),
+        "geckodriver_executable": parse_boolean("GECKODRIVER_EXECUTABLE"),
     }
 
 
@@ -189,20 +203,35 @@ def container_preflight_passed(exit_code, timed_out, details):
         exit_code == 0
         and not timed_out
         and details["container_uid"] is not None
+        and details["container_uid"] != 0
         and details["container_gid"] is not None
         and details["home_directory"] == ZAP_HOME
         and details["java_user_home"] == ZAP_HOME
         and details["zap_home_writable"] is True
         and details["output_directory_writable"] is True
         and details["automation_config_readable"] is True
+        and details["java_gecko_driver"] == GECKODRIVER
+        and details["geckodriver_executable"] is True
     )
+
+
+def inspect_zap_image_id(environment):
+    result = subprocess.run(
+        ["docker", "image", "inspect", "--format", "{{.Id}}", ZAP_IMAGE],
+        cwd=ROOT, env=environment, capture_output=True, text=True,
+        timeout=30, check=False,
+    )
+    image_id = result.stdout.strip()
+    if result.returncode != 0 or not re.fullmatch(r"sha256:[0-9a-f]{64}", image_id):
+        raise ValueError("Derived ZAP image is unavailable; build the zap service first")
+    return image_id
 
 
 def run_compose_zap(arguments, environment, timeout_seconds, entrypoint=None):
     container_name = f"zap-dast-{uuid.uuid4().hex[:12]}"
     command = [
         "docker", "compose", "--profile", "dast", "run", "--rm", "--no-deps",
-        "--name", container_name,
+        "--pull", "never", "--name", container_name,
     ]
     if entrypoint:
         command.extend(["--entrypoint", entrypoint])
@@ -243,7 +272,10 @@ def run_compose_zap(arguments, environment, timeout_seconds, entrypoint=None):
 
 def main():
     OUTPUT.mkdir(parents=True, exist_ok=True)
-    for path in (REPORT, EXECUTION, DIAGNOSTICS, RUNTIME_CONFIG):
+    for path in (
+        REPORT, EXECUTION, DIAGNOSTICS, RUNTIME_CONFIG,
+        OUTPUT / "sites-before-active.yaml", OUTPUT / "sites-after-active.yaml",
+    ):
         path.unlink(missing_ok=True)
 
     environment = os.environ.copy()
@@ -274,7 +306,13 @@ def main():
         "output_directory_writable": None,
         "automation_config_readable": None,
         "zap_version": ZAP_VERSION,
-        "zap_container_digest": ZAP_IMAGE.split("@", 1)[1],
+        # A local image ID is not a registry manifest digest.
+        "zap_container_digest": None,
+        "zap_upstream_digest": ZAP_UPSTREAM_IMAGE.split("@", 1)[1],
+        "zap_image_ref": ZAP_IMAGE,
+        "zap_image_id": None,
+        "java_gecko_driver": None,
+        "geckodriver_executable": None,
         "configuration_sha256": None,
         "effective_configuration_sha256": None,
         "configuration_id": None,
@@ -337,6 +375,18 @@ def main():
     else:
         environment.setdefault("ZAP_RUN_UID", "1000")
         environment.setdefault("ZAP_RUN_GID", "1000")
+
+    try:
+        execution["zap_image_id"] = inspect_zap_image_id(environment)
+    except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
+        execution["status"] = "INITIALIZATION_FAILED"
+        execution["container_initialization_status"] = "FAILED"
+        execution["error"] = redact_sensitive_text(str(exc), password)
+        RUNTIME_CONFIG.unlink(missing_ok=True)
+        write_execution(execution)
+        write_github_output("dast_status", "failure")
+        print(execution["error"], file=sys.stderr)
+        return 0
 
     total_started = time.monotonic()
     initialization_started = time.monotonic()
