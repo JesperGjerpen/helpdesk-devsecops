@@ -131,6 +131,16 @@ jobs:
         id: container-functional
         run: docker compose exec -T web python manage.py test --tag=functional --verbosity 2
 
+      - name: Build derived ZAP image
+        id: zap-build
+        if: >-
+          ${{
+            contains(fromJSON('["C5","C6"]'), inputs.configuration) &&
+            steps.health.outcome == 'success' &&
+            steps.container-functional.outcome == 'success'
+          }}
+        run: docker compose --profile dast build zap
+
       - name: Run authenticated OWASP ZAP scan
         id: dast
         if: >-
@@ -138,7 +148,8 @@ jobs:
             always() &&
             contains(fromJSON('["C5","C6"]'), inputs.configuration) &&
             steps.health.outcome == 'success' &&
-            steps.container-functional.outcome == 'success'
+            steps.container-functional.outcome == 'success' &&
+            steps.zap-build.outcome == 'success'
           }}
         env:
           DAST_PLAN_TIMEOUT_SECONDS: "1800"
@@ -159,7 +170,10 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: experiment-dast-results
-          path: zap-artifacts/
+          path: |
+            zap-artifacts/zap-results.json
+            zap-artifacts/zap-execution.json
+            zap-artifacts/zap-diagnostics.log
           if-no-files-found: warn
           retention-days: 30
 
@@ -874,6 +888,11 @@ jobs:
                   "zap_container_digest": dast_execution.get(
                       "zap_container_digest"
                   ),
+                  "zap_upstream_digest": dast_execution.get("zap_upstream_digest"),
+                  "zap_image_ref": dast_execution.get("zap_image_ref"),
+                  "zap_image_id": dast_execution.get("zap_image_id"),
+                  "java_gecko_driver": dast_execution.get("java_gecko_driver"),
+                  "geckodriver_executable": dast_execution.get("geckodriver_executable"),
                   "configuration_id": dast_execution.get(
                       "configuration_id"
                   ),
