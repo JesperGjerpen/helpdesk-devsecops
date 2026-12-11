@@ -358,12 +358,45 @@ jobs:
 
       - name: Scan current source code for secrets
         run: |
+          set -euo pipefail
+
+          rm -f gitleaks-results.json
+
+          scan_rc=0
+
           gitleaks dir . \
-            --redact \
+            --config security/gitleaks/gitleaks.toml \
+            --redact=100 \
             --verbose \
             --report-format json \
             --report-path "gitleaks-results.json" \
-            --exit-code 0
+            --exit-code 42 || scan_rc=$?
+
+          if [ "$scan_rc" -ne 0 ] && [ "$scan_rc" -ne 42 ]; then
+            echo "Gitleaks execution failed: $scan_rc"
+            exit 1
+          fi
+
+          if [ ! -s gitleaks-results.json ]; then
+            echo "Missing or empty Gitleaks report"
+            exit 1
+          fi
+
+          jq -e 'type == "array"' gitleaks-results.json > /dev/null
+
+          findings=$(jq 'length' gitleaks-results.json)
+
+          if [ "$scan_rc" -eq 0 ] && [ "$findings" -ne 0 ]; then
+            echo "Inconsistent scanner result"
+            exit 1
+          fi
+
+          if [ "$scan_rc" -eq 42 ] && [ "$findings" -eq 0 ]; then
+            echo "Inconsistent scanner result"
+            exit 1
+          fi
+
+          echo "Gitleaks completed with $findings findings"
 
       - name: Ensure empty Gitleaks report exists
         if: success()
