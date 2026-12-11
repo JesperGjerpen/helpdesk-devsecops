@@ -1,0 +1,14 @@
+
+title = "Extended Gitleaks security rules"
+
+[extend]
+useDefault = true
+
+[[rules]]
+id = "hardcoded-password-assignment"
+description = "Potential hardcoded password in a literal assignment"
+regex = '''(?i)\b(?:[a-z_][a-z0-9_]*_)?(?:password|passwd|pwd)\b[ \t]*=[ \t]*["']([^"'\r\n]{1,128})["']'''
+secretGroup = 1
+keywords = ["password", "passwd", "pwd"]
+tags = ["password", "credentials", "CWE-798"]
+

@@ -224,17 +224,53 @@ jobs:
           python -m pip install semgrep==1.181.0
           semgrep --version
 
+      
+      - name: Download and verify Semgrep rules
+        run: |
+          set -euo pipefail
+
+          rules_dir="$RUNNER_TEMP/semgrep-rules"
+          mkdir -p "$rules_dir"
+          cd "$rules_dir"
+
+          for pack in python django security-audit; do
+            curl --fail --silent --show-error --location \
+              "https://semgrep.dev/c/p/$pack" \
+              --output "$pack.yaml"
+          done
+
+          cat <<'EOF' | sha256sum --check -
+          de5bc79d074c3b4146338a0bf95830406f169bd91ac590a2f1ef111f162e23f5  python.yaml
+          22ec0485de4a57d37c38201ed20260b8b46ad46c04330811d612d2927618f56e  django.yaml
+          6d2f9a77b0372395072aa859ffd47f57b5851e1511da72a6c1b7ff9898ee1313  security-audit.yaml
+          EOF
+
       - name: Run Semgrep security scan
         run: |
+          set -euo pipefail
+
+          rules_dir="$RUNNER_TEMP/semgrep-rules"
+
+          rm -f semgrep-results.json
+
           semgrep scan \
-            --config p/python \
-            --config p/django \
-            --config p/security-audit \
+            --config "$rules_dir/python.yaml" \
+            --config "$rules_dir/django.yaml" \
+            --config "$rules_dir/security-audit.yaml" \
             --metrics=off \
+            --disable-version-check \
             --strict \
             --json \
             --output semgrep-results.json \
             .
+
+          test -s semgrep-results.json
+
+          jq -e '
+            (.results | type == "array") and
+            (.errors | type == "array" and length == 0)
+          ' semgrep-results.json > /dev/null
+
 
       - name: Upload Semgrep report
         if: always()
@@ -278,16 +314,8 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Scan Python dependencies with Trivy
-        uses: aquasecurity/trivy-action@v0.36.0
-        with:
-          scan-type: fs
-          scan-ref: .
-          scanners: vuln
-          vuln-type: library
-          format: json
-          output: trivy-sca-results.json
-          exit-code: '0'
-          version: v0.76.1
+        run: |
+          bash scripts/run_trivy_experiment.sh sca
 
       - name: Upload Trivy SCA report
         if: always()
@@ -297,6 +325,19 @@ jobs:
           path: trivy-sca-results.json
           if-no-files-found: warn
           retention-days: 30
+
+      - name: Upload Trivy SCA evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: trivy-sca-evidence
+          path: trivy-sca-evidence/
+          if-no-files-found: error
+
+      - name: Build application image
+        run: |
+          docker build \
+            --tag helpdesk-scan:${{ github.sha }} \
+            .
 
       - name: Record job end
         id: timing-end
@@ -358,12 +399,45 @@ jobs:
 
       - name: Scan current source code for secrets
         run: |
+          set -euo pipefail
+
+          rm -f gitleaks-results.json
+
+          scan_rc=0
+
           gitleaks dir . \
-            --redact \
+            --config security/gitleaks/gitleaks.toml \
+            --redact=100 \
             --verbose \
             --report-format json \
             --report-path "gitleaks-results.json" \
-            --exit-code 0
+            --exit-code 42 || scan_rc=$?
+
+          if [ "$scan_rc" -ne 0 ] && [ "$scan_rc" -ne 42 ]; then
+            echo "Gitleaks execution failed: $scan_rc"
+            exit 1
+          fi
+
+          if [ ! -s gitleaks-results.json ]; then
+            echo "Missing or empty Gitleaks report"
+            exit 1
+          fi
+
+          jq -e 'type == "array"' gitleaks-results.json > /dev/null
+
+          findings=$(jq 'length' gitleaks-results.json)
+
+          if [ "$scan_rc" -eq 0 ] && [ "$findings" -ne 0 ]; then
+            echo "Inconsistent scanner result"
+            exit 1
+          fi
+
+          if [ "$scan_rc" -eq 42 ] && [ "$findings" -eq 0 ]; then
+            echo "Inconsistent scanner result"
+            exit 1
+          fi
+
+          echo "Gitleaks completed with $findings findings"
 
       - name: Ensure empty Gitleaks report exists
         if: success()
@@ -422,18 +496,9 @@ jobs:
             .
 
       - name: Scan image for vulnerable packages
-        uses: aquasecurity/trivy-action@v0.36.0
-        with:
-          version: 'v0.76.1'
-          scan-type: 'image'
-          image-ref: 'helpdesk-scan:${{ github.sha }}'
-          scanners: 'vuln'
-          vuln-type: 'os,library'
-          severity: 'UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL'
-          ignore-unfixed: false
-          format: 'json'
-          output: 'trivy-image-results.json'
-          exit-code: '0'
+        run: |
+          bash scripts/run_trivy_experiment.sh \
+            image "helpdesk-scan:${GITHUB_SHA}"
 
       - name: Upload image scan report
         if: always()
@@ -443,6 +508,13 @@ jobs:
           path: trivy-image-results.json
           retention-days: 30
           if-no-files-found: warn
+
+      - name: Upload Trivy image evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: trivy-image-evidence
+          path: trivy-image-evidence/
+          if-no-files-found: error
 
       - name: Record job end
         id: timing-end
@@ -480,15 +552,8 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Scan supported configuration files
-        uses: aquasecurity/trivy-action@v0.36.0
-        with:
-          version: 'v0.76.1'
-          scan-type: 'config'
-          scan-ref: '.'
-          severity: 'UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL'
-          format: 'json'
-          output: 'trivy-config-results.json'
-          exit-code: '0'
+        run: |
+          bash scripts/run_trivy_experiment.sh config
 
       - name: Upload configuration scan report
         if: always()
@@ -498,6 +563,13 @@ jobs:
           path: trivy-config-results.json
           retention-days: 30
           if-no-files-found: warn
+
+      - name: Upload Trivy configuration evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: trivy-config-evidence
+          path: trivy-config-evidence/
+          if-no-files-found: error
 
       - name: Record job end
         id: timing-end
