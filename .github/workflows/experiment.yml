@@ -224,17 +224,53 @@ jobs:
           python -m pip install semgrep==1.181.0
           semgrep --version
 
+      
+      - name: Download and verify Semgrep rules
+        run: |
+          set -euo pipefail
+
+          rules_dir="$RUNNER_TEMP/semgrep-rules"
+          mkdir -p "$rules_dir"
+          cd "$rules_dir"
+
+          for pack in python django security-audit; do
+            curl --fail --silent --show-error --location \
+              "https://semgrep.dev/c/p/$pack" \
+              --output "$pack.yaml"
+          done
+
+          cat <<'EOF' | sha256sum --check -
+          de5bc79d074c3b4146338a0bf95830406f169bd91ac590a2f1ef111f162e23f5  python.yaml
+          22ec0485de4a57d37c38201ed20260b8b46ad46c04330811d612d2927618f56e  django.yaml
+          6d2f9a77b0372395072aa859ffd47f57b5851e1511da72a6c1b7ff9898ee1313  security-audit.yaml
+          EOF
+
       - name: Run Semgrep security scan
         run: |
+          set -euo pipefail
+
+          rules_dir="$RUNNER_TEMP/semgrep-rules"
+
+          rm -f semgrep-results.json
+
           semgrep scan \
-            --config p/python \
-            --config p/django \
-            --config p/security-audit \
+            --config "$rules_dir/python.yaml" \
+            --config "$rules_dir/django.yaml" \
+            --config "$rules_dir/security-audit.yaml" \
             --metrics=off \
+            --disable-version-check \
             --strict \
             --json \
             --output semgrep-results.json \
             .
+
+          test -s semgrep-results.json
+
+          jq -e '
+            (.results | type == "array") and
+            (.errors | type == "array" and length == 0)
+          ' semgrep-results.json > /dev/null
+
 
       - name: Upload Semgrep report
         if: always()
