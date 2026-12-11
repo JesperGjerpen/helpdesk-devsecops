@@ -1,0 +1,2 @@
+# Preserve Linux line endings for Docker build instructions
+Dockerfile text eol=lf
