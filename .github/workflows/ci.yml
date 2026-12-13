@@ -3,9 +3,11 @@ on:
   push:
     branches:
       - main
+      - hardening-test
   pull_request:
     branches:
       - main
+      - hardening-test
 permissions:
   contents: read
 jobs:

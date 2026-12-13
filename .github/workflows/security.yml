@@ -5,10 +5,12 @@ on:
   push:
     branches:
       - main
+      - hardening-test
       - develop
   pull_request:
     branches:
       - main
+      - hardening-test
       - develop
   workflow_dispatch:
     inputs:
@@ -226,7 +228,7 @@ jobs:
         id: evaluate
         continue-on-error: true
         env:
-          GATE_MODE: ${{ github.event_name == 'workflow_dispatch' && inputs.gate_mode == 'enforce' && 'enforce' || 'observe' }}
+          GATE_MODE: ${{ (github.event_name == 'pull_request' && github.base_ref == 'hardening-test' || github.event_name == 'workflow_dispatch' && inputs.gate_mode == 'enforce') && 'enforce' || 'observe' }}
         run: |
           python scripts/security_gate.py \
             --reports-dir reports \
@@ -287,7 +289,7 @@ jobs:
 
       - name: Enforce gate decision
         env:
-          GATE_MODE: ${{ github.event_name == 'workflow_dispatch' && inputs.gate_mode == 'enforce' && 'enforce' || 'observe' }}
+          GATE_MODE: ${{ (github.event_name == 'pull_request' && github.base_ref == 'hardening-test' || github.event_name == 'workflow_dispatch' && inputs.gate_mode == 'enforce') && 'enforce' || 'observe' }}
         run: |
           python - <<'PY'
           import json
