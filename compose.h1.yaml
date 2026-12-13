@@ -1,0 +1,9 @@
+services:
+  web:
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,mode=1777
+
+networks:
+  default:
+    internal: true
